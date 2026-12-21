@@ -264,6 +264,48 @@ Response (`200 OK`):
 }
 ```
 
+#### `POST /api/matches/:id/simulate`
+
+Admin-only, idempotent endpoint to start or resume the live match simulator for the given `matchId`.
+
+Requires:
+- `Authorization: Bearer <admin-jwt-token>` (`401` if missing/invalid/expired, `403` if caller is a `fan`).
+- Match must exist (`404` if not found).
+
+```bash
+curl -X POST http://localhost:5000/api/matches/demo/simulate \
+  -H "Authorization: Bearer <admin-jwt-token>"
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "matchId": "demo",
+  "status": "started",
+  "running": true,
+  "intervalMs": 2500,
+  "match": {
+    "_id": "<mongo-id>",
+    "matchId": "demo",
+    "status": "live",
+    "scoreboard": { "...": "..." }
+  }
+}
+```
+
+Calling the endpoint when the simulator for that match is already running returns `200 OK` with `"status": "already_running"` without creating duplicate timers.
+
+### Demo Match Simulator
+
+After MongoDB connects on server startup, Krikbuzz Live automatically:
+1. Ensures a single match with `matchId: "demo"` exists (5-over T20 demo, `IND` vs `AUS`) via an idempotent upsert without overwriting an existing live scoreboard.
+2. Starts the simulator timer (default interval: `2500ms`, under the 3-second requirement) with an in-flight guard so ticks never overlap or duplicate timers.
+3. Persists each delivery to `Ball` with a strictly increasing integer `seq` before atomically updating `Match.scoreboard` (with automatic reconciliation of any unapplied balls on restart or transient update failure). No MongoDB transactions are required.
+4. Correctly tracks runs, wickets, innings, overs, and legal balls (wides and no-balls add extra runs without advancing the legal-ball count).
+5. Progresses through `innings_break` → 2nd innings → `completed` with match result, then automatically starts another match cycle while preserving globally increasing `seq` values across cycles.
+6. Stops all simulator timers and awaits any in-flight tick during graceful `SIGINT` / `SIGTERM` shutdown before closing MongoDB.
+
 ### Frontend (`client/`)
 
 ```bash
@@ -286,4 +328,4 @@ npm run preview
 
 ## Current Status
 
-The repository includes the React + Vite frontend scaffold, MongoDB/Mongoose connection config, all five Mongoose data models (`User`, `Match`, `Ball`, `Prediction`, `Chat`), `GET /api/health`, JWT + bcryptjs authentication (`POST /api/auth/signup`, `POST /api/auth/login`, Bearer auth and role authorization middleware, centralized error handling), and read-only Match APIs (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=<seq>`). Prediction, chat, simulator, WebSocket, and Gemini AI features are not implemented yet.
+The repository includes the React + Vite frontend scaffold, MongoDB/Mongoose connection config, all five Mongoose data models (`User`, `Match`, `Ball`, `Prediction`, `Chat`), `GET /api/health`, JWT + bcryptjs authentication (`POST /api/auth/signup`, `POST /api/auth/login`, Bearer auth and role authorization middleware, centralized error handling), Match APIs (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=<seq>`), and the persistent always-live demo match simulator (`POST /api/matches/:id/simulate`, admin-only). Prediction, chat, WebSocket, and Gemini AI features are not implemented yet.

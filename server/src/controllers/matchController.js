@@ -3,6 +3,7 @@ import {
   getMatchById,
   listMatches,
 } from '../services/matchService.js';
+import { startSimulator } from '../services/simulatorService.js';
 
 export async function getMatches(req, res, next) {
   try {
@@ -28,6 +29,15 @@ export async function getMatch(req, res, next) {
 export async function getMatchBalls(req, res, next) {
   try {
     const result = await getMatchBallsSince(req.params.id, req.query.since);
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function startMatchSimulation(req, res, next) {
+  try {
+    const result = await startSimulator(req.params.id);
     res.status(200).json(result);
   } catch (error) {
     next(error);
