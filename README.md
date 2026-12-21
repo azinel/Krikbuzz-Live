@@ -155,6 +155,115 @@ Common error responses use a consistent JSON format `{ "error": { "message": "..
 - `403 Forbidden` — Valid token without the required role (e.g., `fan` accessing an `admin`-only route).
 - `409 Conflict` — Duplicate email on signup.
 
+### Match Endpoints
+
+Matches are addressed by their slug `matchId` (for example, `demo`).
+
+#### `GET /api/matches`
+
+Returns available matches with scoreboard state and pagination metadata.
+
+Optional query parameters:
+- `page` — positive integer (default: `1`)
+- `limit` — integer between `1` and `100` (default: `20`)
+
+```bash
+curl "http://localhost:5000/api/matches?page=1&limit=20"
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "matches": [
+    {
+      "_id": "<mongo-id>",
+      "matchId": "demo",
+      "title": "Demo T20",
+      "teams": {
+        "home": { "name": "India", "shortName": "IND" },
+        "away": { "name": "Australia", "shortName": "AUS" }
+      },
+      "status": "live",
+      "format": "T20",
+      "totalOvers": 20,
+      "currentInnings": 1,
+      "scoreboard": {
+        "battingTeam": "IND",
+        "bowlingTeam": "AUS",
+        "runs": 42,
+        "wickets": 1,
+        "overs": 5,
+        "balls": 2,
+        "target": null,
+        "lastSeq": 32,
+        "result": ""
+      }
+    }
+  ],
+  "pagination": {
+    "page": 1,
+    "limit": 20,
+    "total": 1,
+    "totalPages": 1
+  }
+}
+```
+
+#### `GET /api/matches/:id`
+
+Returns full match details and scoreboard for the given `matchId`. Returns `404` if the match does not exist.
+
+```bash
+curl http://localhost:5000/api/matches/demo
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "match": {
+    "_id": "<mongo-id>",
+    "matchId": "demo",
+    "status": "live",
+    "scoreboard": { "...": "..." }
+  }
+}
+```
+
+#### `GET /api/matches/:id/balls?since=<seq>`
+
+Returns all balls with `seq > since` in ascending `seq` order, queried by the match's MongoDB `_id`.
+
+Query parameters:
+- `since` — non-negative integer (default: `0`). Returns `400` if invalid. Returns `404` if the match does not exist.
+
+```bash
+curl "http://localhost:5000/api/matches/demo/balls?since=0"
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "balls": [
+    {
+      "_id": "<ball-id>",
+      "match": "<mongo-id>",
+      "seq": 1,
+      "innings": 1,
+      "over": 0,
+      "ball": 1,
+      "runs": 4,
+      "extras": { "type": "none", "runs": 0 },
+      "wicket": { "isWicket": false, "kind": "none", "playerOut": "" },
+      "commentary": "",
+      "timestamp": "2026-12-21T05:00:00.000Z"
+    }
+  ]
+}
+```
+
 ### Frontend (`client/`)
 
 ```bash
@@ -177,4 +286,4 @@ npm run preview
 
 ## Current Status
 
-The repository includes the React + Vite frontend scaffold, MongoDB/Mongoose connection config, all five Mongoose data models (`User`, `Match`, `Ball`, `Prediction`, `Chat`), `GET /api/health`, and JWT + bcryptjs authentication (`POST /api/auth/signup`, `POST /api/auth/login`, Bearer auth middleware, role authorization middleware, centralized error handling). Match, prediction, chat, WebSocket, and Gemini AI features are not implemented yet.
+The repository includes the React + Vite frontend scaffold, MongoDB/Mongoose connection config, all five Mongoose data models (`User`, `Match`, `Ball`, `Prediction`, `Chat`), `GET /api/health`, JWT + bcryptjs authentication (`POST /api/auth/signup`, `POST /api/auth/login`, Bearer auth and role authorization middleware, centralized error handling), and read-only Match APIs (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=<seq>`). Prediction, chat, simulator, WebSocket, and Gemini AI features are not implemented yet.
