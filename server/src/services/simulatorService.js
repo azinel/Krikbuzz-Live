@@ -47,6 +47,25 @@ const BATTER_NAMES = [
 ];
 
 const activeSimulators = new Map();
+let onBallCommitted = null;
+
+export function setBallCommittedHandler(handler) {
+  onBallCommitted = typeof handler === 'function' ? handler : null;
+}
+
+function notifyBallCommitted(matchId, ballDoc) {
+  if (!onBallCommitted || !ballDoc) return;
+  try {
+    onBallCommitted(matchId, ballDoc);
+  } catch (error) {
+    logEvent('error', 'simulator_ball_listener_failed', {
+      matchId,
+      seq: ballDoc?.seq,
+      name: error?.name,
+      message: error?.message,
+    });
+  }
+}
 
 function logEvent(level, event, details = {}) {
   const payload = {
@@ -278,6 +297,7 @@ async function reconcileMatchState(match) {
       // Another worker/tick already advanced the match state.
       return Match.findById(match._id);
     }
+    notifyBallCommitted(match.matchId, ball);
     current = updated.toObject();
   }
 
@@ -416,6 +436,8 @@ export async function runSimulationStep(rawMatchId, options = {}) {
     score: `${updatedMatch.scoreboard.runs}/${updatedMatch.scoreboard.wickets}`,
     status: updatedMatch.status,
   });
+
+  notifyBallCommitted(match.matchId, savedBall);
 
   return { action: 'delivery_recorded', match: updatedMatch, ball: savedBall };
 }

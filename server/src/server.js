@@ -4,13 +4,16 @@ import { connectDB, disconnectDB } from './config/db.js';
 import {
   DEMO_MATCH_ID,
   ensureDemoMatch,
+  setBallCommittedHandler,
   startSimulator,
   stopAllSimulators,
 } from './services/simulatorService.js';
+import { attachWebSocketServer } from './websocket/wsServer.js';
 
 const PORT = Number(process.env.PORT) || 5000;
 
 let server;
+let wsManager;
 let isShuttingDown = false;
 
 function logEvent(level, event, details = {}) {
@@ -35,7 +38,12 @@ async function shutdown(signal) {
   logEvent('info', 'server_shutdown_started', { signal });
 
   try {
+    setBallCommittedHandler(null);
     await stopAllSimulators();
+
+    if (wsManager) {
+      await wsManager.close();
+    }
 
     if (server) {
       await new Promise((resolve, reject) => {
@@ -62,7 +70,6 @@ async function startServer() {
   try {
     await connectDB();
     await ensureDemoMatch();
-    await startSimulator(DEMO_MATCH_ID);
 
     server = app.listen(PORT, () => {
       logEvent('info', 'server_started', {
@@ -71,6 +78,13 @@ async function startServer() {
       });
     });
 
+    wsManager = attachWebSocketServer(server);
+    setBallCommittedHandler((matchId, ball) => {
+      wsManager.broadcastBall(matchId, ball);
+    });
+
+    await startSimulator(DEMO_MATCH_ID);
+
     server.on('error', async (error) => {
       logEvent('error', 'server_listen_failed', {
         port: PORT,
@@ -78,7 +92,9 @@ async function startServer() {
         code: error?.code,
         message: error?.message,
       });
+      setBallCommittedHandler(null);
       await stopAllSimulators().catch(() => {});
+      await wsManager?.close().catch(() => {});
       await disconnectDB().catch(() => {});
       process.exit(1);
     });
@@ -88,7 +104,9 @@ async function startServer() {
       code: error?.code,
       message: error?.message,
     });
+    setBallCommittedHandler(null);
     await stopAllSimulators().catch(() => {});
+    await wsManager?.close().catch(() => {});
     await disconnectDB().catch(() => {});
     process.exit(1);
   }

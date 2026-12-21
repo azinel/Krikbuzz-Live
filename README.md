@@ -306,6 +306,60 @@ After MongoDB connects on server startup, Krikbuzz Live automatically:
 5. Progresses through `innings_break` → 2nd innings → `completed` with match result, then automatically starts another match cycle while preserving globally increasing `seq` values across cycles.
 6. Stops all simulator timers and awaits any in-flight tick during graceful `SIGINT` / `SIGTERM` shutdown before closing MongoDB.
 
+### WebSocket Live Stream & Replay
+
+Connect using the native WebSocket endpoint on the same HTTP server port:
+
+```text
+ws://localhost:5000/ws?matchId=<matchId>&since=<seq>
+```
+
+#### Authentication
+
+WebSocket connections require a valid JWT and never trust client-supplied user IDs or roles:
+- **Header (recommended for non-browser clients):** `Authorization: Bearer <jwt-token>`
+- **Query fallback (for browser `WebSocket` API):** `&token=<jwt-token>`
+
+Invalid, missing, or expired tokens are rejected during the HTTP upgrade handshake with `401 Unauthorized`.
+
+#### Query Parameters
+
+- `matchId` (required) — valid lowercase match slug (e.g. `demo`). Returns `400` if missing/invalid, `404` if match does not exist.
+- `since` (optional, default `0`) — non-negative integer watermark. Returns `400` if invalid or duplicated.
+
+#### Message Format
+
+Every delivered ball (both replayed and live) uses:
+
+```json
+{
+  "type": "ball",
+  "seq": 1,
+  "ball": {
+    "_id": "<ball-id>",
+    "match": "<mongo-id>",
+    "seq": 1,
+    "innings": 1,
+    "over": 0,
+    "ball": 1,
+    "runs": 4,
+    "extras": { "type": "none", "runs": 0 },
+    "wicket": { "isWicket": false, "kind": "none", "playerOut": "" },
+    "commentary": "FOUR! Cracked through extra cover to the rope.",
+    "timestamp": "2026-12-21T10:00:00.000Z"
+  }
+}
+```
+
+#### Replay & Reconnect Behavior
+
+1. On connect, the server registers the client before starting replay and reads the match's committed `scoreboard.lastSeq`.
+2. All persisted balls with `since < seq <= lastSeq` are replayed in strictly ascending `seq` order.
+3. Any live balls committed during replay are buffered per client and drained synchronously in order after replay completes, deduplicating by `seq`. This prevents gaps, duplicates, and out-of-order deliveries during the replay → live transition.
+4. Track the highest `seq` received on the client. When reconnecting after a disconnect, pass that value as `since=<lastReceivedSeq>`.
+5. Balls are broadcast **only after** both `Ball` persistence and the `Match.scoreboard` update succeed.
+6. Heartbeat ping/pong and buffer backpressure limits terminate stale or overly slow clients cleanly, and shutdown closes all sockets with code `1001`.
+
 ### Frontend (`client/`)
 
 ```bash
@@ -328,4 +382,4 @@ npm run preview
 
 ## Current Status
 
-The repository includes the React + Vite frontend scaffold, MongoDB/Mongoose connection config, all five Mongoose data models (`User`, `Match`, `Ball`, `Prediction`, `Chat`), `GET /api/health`, JWT + bcryptjs authentication (`POST /api/auth/signup`, `POST /api/auth/login`, Bearer auth and role authorization middleware, centralized error handling), Match APIs (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=<seq>`), and the persistent always-live demo match simulator (`POST /api/matches/:id/simulate`, admin-only). Prediction, chat, WebSocket, and Gemini AI features are not implemented yet.
+The repository includes the React + Vite frontend scaffold, MongoDB/Mongoose connection config, all five Mongoose data models (`User`, `Match`, `Ball`, `Prediction`, `Chat`), `GET /api/health`, JWT + bcryptjs authentication (`POST /api/auth/signup`, `POST /api/auth/login`, Bearer auth and role authorization middleware, centralized error handling), Match APIs (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=<seq>`), the persistent always-live demo match simulator (`POST /api/matches/:id/simulate`, admin-only), and the native WebSocket live delivery & reconnect replay server (`GET /ws?matchId=<id>&since=<seq>`). Prediction, chat, and Gemini AI features are not implemented yet.
