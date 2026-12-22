@@ -5,6 +5,10 @@ import {
   getMatches,
   startMatchSimulation,
 } from '../controllers/matchController.js';
+import {
+  createPrediction,
+  getLeaderboard,
+} from '../controllers/predictionController.js';
 import { authenticate, requireAdmin } from '../middleware/auth.js';
 
 const router = Router();
@@ -12,6 +16,8 @@ const router = Router();
 router.get('/', getMatches);
 router.get('/:id', getMatch);
 router.get('/:id/balls', getMatchBalls);
+router.get('/:id/leaderboard', getLeaderboard);
+router.post('/:id/predictions', authenticate, createPrediction);
 router.post('/:id/simulate', authenticate, requireAdmin, startMatchSimulation);
 
 export default router;

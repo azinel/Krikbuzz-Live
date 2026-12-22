@@ -12,6 +12,16 @@ const predictionSchema = new mongoose.Schema(
       ref: 'Match',
       required: [true, 'Match reference is required'],
     },
+    cycleStartSeq: {
+      type: Number,
+      required: true,
+      default: 0,
+      min: [0, 'cycleStartSeq cannot be negative'],
+      validate: {
+        validator: Number.isInteger,
+        message: 'cycleStartSeq must be an integer',
+      },
+    },
     innings: {
       type: Number,
       required: [true, 'Innings is required'],
@@ -65,12 +75,18 @@ const predictionSchema = new mongoose.Schema(
   }
 );
 
-// One prediction per user per match per innings per over.
+// One prediction per user per match cycle per innings per over.
 predictionSchema.index(
-  { user: 1, match: 1, innings: 1, over: 1 },
+  { user: 1, match: 1, cycleStartSeq: 1, innings: 1, over: 1 },
   { unique: true }
 );
-predictionSchema.index({ match: 1, innings: 1, over: 1, status: 1 });
+predictionSchema.index({
+  match: 1,
+  cycleStartSeq: 1,
+  innings: 1,
+  over: 1,
+  status: 1,
+});
 
 const Prediction = mongoose.model('Prediction', predictionSchema);
 

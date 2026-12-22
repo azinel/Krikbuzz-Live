@@ -1,6 +1,10 @@
 import Match from '../models/Match.js';
 import Ball from '../models/Ball.js';
 import { AppError } from '../utils/AppError.js';
+import {
+  settlePredictionsAfterBall,
+  voidAllPendingPredictions,
+} from './predictionService.js';
 
 export const DEMO_MATCH_ID = 'demo';
 export const DEFAULT_INTERVAL_MS = 2500;
@@ -17,6 +21,7 @@ const DEMO_MATCH_SEED = {
   format: 'T20',
   totalOvers: DEFAULT_DEMO_OVERS,
   currentInnings: 1,
+  cycleStartSeq: 0,
   scoreboard: {
     battingTeam: 'IND',
     bowlingTeam: 'AUS',
@@ -297,6 +302,14 @@ async function reconcileMatchState(match) {
       // Another worker/tick already advanced the match state.
       return Match.findById(match._id);
     }
+    await settlePredictionsAfterBall(current, updated, ball).catch((error) => {
+      logEvent('error', 'prediction_settlement_failed', {
+        matchId: match.matchId,
+        seq: ball?.seq,
+        name: error?.name,
+        message: error?.message,
+      });
+    });
     notifyBallCommitted(match.matchId, ball);
     current = updated.toObject();
   }
@@ -352,12 +365,22 @@ export async function runSimulationStep(rawMatchId, options = {}) {
   }
 
   if (match.status === 'completed' || match.status === 'abandoned') {
+    await voidAllPendingPredictions(match._id, match.cycleStartSeq || 0).catch(
+      (error) => {
+        logEvent('error', 'prediction_void_failed', {
+          matchId: match.matchId,
+          name: error?.name,
+          message: error?.message,
+        });
+      }
+    );
     const updated = await Match.findOneAndUpdate(
       { _id: match._id, status: match.status, 'scoreboard.lastSeq': prevLastSeq },
       {
         $set: {
           status: 'live',
           currentInnings: 1,
+          cycleStartSeq: prevLastSeq,
           startedAt: new Date(),
           completedAt: null,
           'scoreboard.battingTeam': match.teams.home.shortName,
@@ -436,6 +459,17 @@ export async function runSimulationStep(rawMatchId, options = {}) {
     score: `${updatedMatch.scoreboard.runs}/${updatedMatch.scoreboard.wickets}`,
     status: updatedMatch.status,
   });
+
+  await settlePredictionsAfterBall(match, updatedMatch, savedBall).catch(
+    (error) => {
+      logEvent('error', 'prediction_settlement_failed', {
+        matchId: match.matchId,
+        seq: savedBall?.seq,
+        name: error?.name,
+        message: error?.message,
+      });
+    }
+  );
 
   notifyBallCommitted(match.matchId, savedBall);
 

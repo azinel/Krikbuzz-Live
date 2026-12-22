@@ -136,6 +136,11 @@ const matchSchema = new mongoose.Schema(
       min: [1, 'currentInnings must be at least 1'],
       max: [4, 'currentInnings cannot exceed 4'],
     },
+    cycleStartSeq: {
+      type: Number,
+      default: 0,
+      min: [0, 'cycleStartSeq cannot be negative'],
+    },
     scoreboard: {
       type: scoreboardSchema,
       default: () => ({}),

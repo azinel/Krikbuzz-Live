@@ -306,6 +306,89 @@ After MongoDB connects on server startup, Krikbuzz Live automatically:
 5. Progresses through `innings_break` → 2nd innings → `completed` with match result, then automatically starts another match cycle while preserving globally increasing `seq` values across cycles.
 6. Stops all simulator timers and awaits any in-flight tick during graceful `SIGINT` / `SIGTERM` shutdown before closing MongoDB.
 
+### Prediction & Leaderboard Endpoints
+
+Overs are 0-indexed (`0` to `totalOvers - 1`) to match `Ball.over` and `Match.scoreboard.overs`.
+
+#### `POST /api/matches/:id/predictions`
+
+Submits a run-bucket prediction for an upcoming over (requires `Authorization: Bearer <jwt-token>`).
+
+```bash
+curl -X POST http://localhost:5000/api/matches/demo/predictions \
+  -H "Authorization: Bearer <jwt-token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "innings": 1,
+    "over": 2,
+    "bucket": "6-10"
+  }'
+```
+
+Response (`201 Created`):
+
+```json
+{
+  "prediction": {
+    "_id": "<prediction-id>",
+    "user": "<user-id>",
+    "match": "<mongo-id>",
+    "cycleStartSeq": 0,
+    "innings": 1,
+    "over": 2,
+    "bucket": "6-10",
+    "points": 0,
+    "status": "pending",
+    "createdAt": "2026-12-21T10:00:00.000Z",
+    "updatedAt": "2026-12-21T10:00:00.000Z"
+  }
+}
+```
+
+Rules:
+- Valid buckets: `"0-5"`, `"6-10"`, `"11+"`.
+- One prediction per user per match cycle (`cycleStartSeq`), innings, and over (duplicates and concurrent duplicates in the same cycle return `409 Conflict` via the compound unique index `{ user, match, cycleStartSeq, innings, over }`). Users can submit predictions for the same innings and over again in later demo match cycles.
+- Locking is enforced solely from persisted `Match` and `Ball` state (never client timestamps): once an over has started (including a wide or no-ball on the first delivery), ended, or the innings/match has finished, submissions return `409 Conflict`.
+- Client-supplied `user`, `cycleStartSeq`, `points`, or `status` fields are ignored.
+- On startup, the server automatically replaces the legacy `{ user, match, innings, over }` index with `{ user, match, cycleStartSeq, innings, over }` if present (see `ARCHITECTURE.md` for manual `mongosh` migration notes).
+
+Scoring & Settlement:
+- Predictions settle automatically **exactly once** after the over completes and both the `Ball` and `Match.scoreboard` updates succeed.
+- Total runs include both bat runs and all extras (`wide`, `no_ball`, `bye`, `leg_bye`, `penalty`) scoped strictly to the current match cycle (`seq > cycleStartSeq`).
+- Bucket mapping: `0–5` → `"0-5"`, `6–10` → `"6-10"`, `11+` → `"11+"`.
+- Points: exact bucket = **10** (`won`), adjacent bucket (`0-5`↔`6-10`, `6-10`↔`11+`) = **3** (`won`), otherwise = **0** (`lost`).
+- If an innings or match ends before a predicted over completes (all-out or chase completed mid-over), pending predictions for that unfinished over and any unplayed later overs are marked `void` with `0` points.
+
+#### `GET /api/matches/:id/leaderboard`
+
+Returns ranked users by total prediction points across all cycles for the given `matchId` (ties resolved by `points` descending, then `name` ascending). Private user fields (`email`, `passwordHash`, `role`) are never exposed.
+
+Optional query parameters:
+- `page` — positive integer (default: `1`)
+- `limit` — integer between `1` and `100` (default: `20`)
+
+```bash
+curl "http://localhost:5000/api/matches/demo/leaderboard?page=1&limit=20"
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "matchId": "demo",
+  "leaderboard": [
+    { "rank": 1, "name": "Alice", "points": 13, "predictionCount": 2 },
+    { "rank": 2, "name": "Bob", "points": 10, "predictionCount": 2 }
+  ],
+  "pagination": {
+    "page": 1,
+    "limit": 20,
+    "total": 2,
+    "totalPages": 1
+  }
+}
+```
+
 ### WebSocket Live Stream & Replay
 
 Connect using the native WebSocket endpoint on the same HTTP server port:
@@ -382,4 +465,4 @@ npm run preview
 
 ## Current Status
 
-The repository includes the React + Vite frontend scaffold, MongoDB/Mongoose connection config, all five Mongoose data models (`User`, `Match`, `Ball`, `Prediction`, `Chat`), `GET /api/health`, JWT + bcryptjs authentication (`POST /api/auth/signup`, `POST /api/auth/login`, Bearer auth and role authorization middleware, centralized error handling), Match APIs (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=<seq>`), the persistent always-live demo match simulator (`POST /api/matches/:id/simulate`, admin-only), and the native WebSocket live delivery & reconnect replay server (`GET /ws?matchId=<id>&since=<seq>`). Prediction, chat, and Gemini AI features are not implemented yet.
+The repository includes the React + Vite frontend scaffold, MongoDB/Mongoose connection config, all five Mongoose data models (`User`, `Match`, `Ball`, `Prediction`, `Chat`), `GET /api/health`, JWT + bcryptjs authentication (`POST /api/auth/signup`, `POST /api/auth/login`, Bearer auth and role authorization middleware, centralized error handling), Match APIs (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=<seq>`), the persistent always-live demo match simulator (`POST /api/matches/:id/simulate`, admin-only), the native WebSocket live delivery & reconnect replay server (`GET /ws?matchId=<id>&since=<seq>`), and match predictions & leaderboard (`POST /api/matches/:id/predictions`, `GET /api/matches/:id/leaderboard`). Chat and Gemini AI features are not implemented yet.

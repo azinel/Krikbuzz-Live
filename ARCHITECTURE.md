@@ -20,9 +20,9 @@ Match 1 ───< Ball
 | Model | Purpose | Key Fields & Constraints |
 | --- | --- | --- |
 | `User` | Accounts and roles | `name`, `email` (unique, lowercase), `passwordHash` (`select: false` and stripped in `toJSON`/`toObject`), `role` (`fan` \| `admin`, default `fan`). |
-| `Match` | Match metadata & live scoreboard snapshot | `matchId` (unique slug, e.g. `demo`), `title`, `teams.home` / `teams.away` (`name`, `shortName`), `status` (`upcoming` \| `live` \| `innings_break` \| `completed` \| `abandoned`), `format` (`T20` \| `ODI` \| `TEST`), `totalOvers`, `currentInnings`, `scoreboard` (`battingTeam`, `bowlingTeam`, `runs`, `wickets`, `overs`, `balls`, `target`, `lastSeq`, `result`), `startedAt`, `completedAt`. |
+| `Match` | Match metadata & live scoreboard snapshot | `matchId` (unique slug, e.g. `demo`), `title`, `teams.home` / `teams.away` (`name`, `shortName`), `status` (`upcoming` \| `live` \| `innings_break` \| `completed` \| `abandoned`), `format` (`T20` \| `ODI` \| `TEST`), `totalOvers`, `currentInnings`, `cycleStartSeq` (sequence watermark isolating the current match cycle), `scoreboard` (`battingTeam`, `bowlingTeam`, `runs`, `wickets`, `overs`, `balls`, `target`, `lastSeq`, `result`), `startedAt`, `completedAt`. |
 | `Ball` | Ordered ball-by-ball event log | `match` (ref `Match`), `seq` (int >= 1, unique per match), `innings`, `over`, `ball` (1–6), `runs` (0–7), `extras` (`type`, `runs`), `wicket` (`isWicket`, `kind`, `playerOut`), `commentary`, `timestamp`. |
-| `Prediction` | Per-over fan run-bucket predictions | `user` (ref `User`), `match` (ref `Match`), `innings`, `over`, `bucket` (`0-5` \| `6-10` \| `11+`), `points`, `status` (`pending` \| `won` \| `lost` \| `void`). |
+| `Prediction` | Per-over fan run-bucket predictions | `user` (ref `User`), `match` (ref `Match`), `cycleStartSeq` (match cycle watermark copied from `Match.cycleStartSeq`), `innings`, `over`, `bucket` (`0-5` \| `6-10` \| `11+`), `points`, `status` (`pending` \| `won` \| `lost` \| `void`). |
 | `Chat` | Per-match live chat messages | `user` (ref `User`), `match` (ref `Match`), `text` (1–500 chars), `moderationStatus` (`visible` \| `pending` \| `flagged` \| `hidden` \| `deleted`, default `visible`), `timestamp`. |
 
 ### Important Indexes
@@ -34,7 +34,26 @@ Match 1 ───< Ball
 | `Match` | `{ status: 1 }` | — | Filters matches by lifecycle state (e.g., live vs upcoming). |
 | `Ball` | `{ match: 1, seq: 1 }` | `unique` | Guarantees unique sequence numbers per match and serves ordered replay queries (`seq > lastSeq`, sorted ascending). |
 | `Ball` | `{ match: 1, innings: 1, over: 1, ball: 1 }` | — | Supports per-over aggregation and lookup. |
-| `Prediction` | `{ user: 1, match: 1, innings: 1, over: 1 }` | `unique` | Enforces exactly one prediction per user per match, innings, and over. |
-| `Prediction` | `{ match: 1, innings: 1, over: 1, status: 1 }` | — | Speeds up settlement queries when an over completes. |
+| `Prediction` | `{ user: 1, match: 1, cycleStartSeq: 1, innings: 1, over: 1 }` | `unique` | Enforces exactly one prediction per user per match cycle, innings, and over (allowing new predictions in subsequent demo match cycles). |
+| `Prediction` | `{ match: 1, cycleStartSeq: 1, innings: 1, over: 1, status: 1 }` | — | Speeds up cycle-scoped settlement queries when an over completes. |
 | `Chat` | `{ match: 1, timestamp: 1 }` | — | Chronological retrieval of all chat messages for a match. |
 | `Chat` | `{ match: 1, moderationStatus: 1, timestamp: 1 }` | — | Chronological retrieval filtered by moderation state. |
+
+### Prediction Index Migration
+
+Earlier versions lacked `cycleStartSeq` and used the unique index `{ user: 1, match: 1, innings: 1, over: 1 }`. On server startup, `ensurePredictionIndexes()` idempotently:
+
+1. Backfills existing documents missing `cycleStartSeq` by setting `cycleStartSeq: 0` (preserving all other fields).
+2. Drops the legacy `{ user, match, innings, over }` and `{ match, innings, over, status }` indexes if present (leaving any unrelated indexes untouched).
+3. Creates the new cycle-scoped indexes via `Prediction.createIndexes()`.
+
+If migrating manually in `mongosh`:
+
+```js
+db.predictions.updateMany(
+  { cycleStartSeq: { $exists: false } },
+  { $set: { cycleStartSeq: 0 } }
+);
+db.predictions.dropIndex("user_1_match_1_innings_1_over_1");
+db.predictions.dropIndex("match_1_innings_1_over_1_status_1");
+```

@@ -9,6 +9,7 @@ import {
   stopAllSimulators,
 } from './services/simulatorService.js';
 import { attachWebSocketServer } from './websocket/wsServer.js';
+import { ensurePredictionIndexes } from './services/predictionService.js';
 
 const PORT = Number(process.env.PORT) || 5000;
 
@@ -69,6 +70,7 @@ async function shutdown(signal) {
 async function startServer() {
   try {
     await connectDB();
+    await ensurePredictionIndexes();
     await ensureDemoMatch();
 
     server = app.listen(PORT, () => {
