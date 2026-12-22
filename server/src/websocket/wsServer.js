@@ -135,6 +135,13 @@ function formatBallMessage(ballDoc) {
   };
 }
 
+function formatChatMessage(chatPayload) {
+  return JSON.stringify({
+    type: 'chat',
+    chat: chatPayload,
+  });
+}
+
 export function attachWebSocketServer(httpServer, options = {}) {
   const heartbeatIntervalMs =
     options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
@@ -295,6 +302,30 @@ export function attachWebSocketServer(httpServer, options = {}) {
     return sentCount;
   }
 
+  function broadcastChat(rawMatchId, chatPayload) {
+    if (closed || !chatPayload) return 0;
+    const matchId =
+      typeof rawMatchId === 'string' ? rawMatchId.trim().toLowerCase() : '';
+    const subscribers = matchClients.get(matchId);
+    if (!subscribers || subscribers.size === 0) return 0;
+
+    const payload = formatChatMessage(chatPayload);
+    let sentCount = 0;
+
+    for (const client of Array.from(subscribers)) {
+      if (client.closed || client.ws.readyState !== WebSocket.OPEN) {
+        removeClient(client);
+        continue;
+      }
+
+      if (safeSend(client, payload)) {
+        sentCount += 1;
+      }
+    }
+
+    return sentCount;
+  }
+
   const handleUpgrade = async (req, socket, head) => {
     if (closed) {
       rejectUpgrade(socket, 503, 'Server is shutting down');
@@ -445,5 +476,5 @@ export function attachWebSocketServer(httpServer, options = {}) {
     logEvent('info', 'ws_server_closed');
   }
 
-  return { broadcastBall, getStats, close };
+  return { broadcastBall, broadcastChat, getStats, close };
 }

@@ -57,3 +57,13 @@ db.predictions.updateMany(
 db.predictions.dropIndex("user_1_match_1_innings_1_over_1");
 db.predictions.dropIndex("match_1_innings_1_over_1_status_1");
 ```
+
+## Real-Time Chat & AI Moderation Flow
+
+1. `POST /api/matches/:id/chat` passes through `authenticate` (JWT) → `createUserRateLimiter` (in-memory sliding window, max `5` messages per user per `10s`, returning `429` with `Retry-After`) → `chatController.createChatMessage`.
+2. `chatService.postChatMessage()` verifies the match exists (`404`), validates trimmed `text` length (`1–500` chars, `400`), and calls `moderationService.moderateChatMessage(text)`.
+3. `moderationService` calls the Gemini REST API (`x-goog-api-key` header, never in the URL) with a configurable timeout (`MODERATION_TIMEOUT_MS`, default `5000ms`):
+   - `allowed: true` → persists to `Chat`, builds a sanitized payload (`user: { id, name }`), and broadcasts `{ "type": "chat", "chat": { ... } }` to WebSocket clients subscribed to that match.
+   - `allowed: false` or Gemini `blockReason: "SAFETY"` → rejects with `422` without persisting or broadcasting.
+   - Missing key, timeout, HTTP error, or malformed response → fails safely with `503` without persisting, broadcasting, or exposing provider errors or API keys.
+4. `wsServer.broadcastChat()` is kept strictly separate from `broadcastBall()` and `replayAndGoLive()` so chat messages never interfere with ball `seq` replay/ordering.

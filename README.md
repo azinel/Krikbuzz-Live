@@ -389,6 +389,48 @@ Response (`200 OK`):
 }
 ```
 
+### Fan Chat Endpoint
+
+#### `POST /api/matches/:id/chat`
+
+Submits a live fan chat message for the given `matchId` (requires `Authorization: Bearer <jwt-token>`).
+
+```bash
+curl -X POST http://localhost:5000/api/matches/demo/chat \
+  -H "Authorization: Bearer <jwt-token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "text": "What a great shot!"
+  }'
+```
+
+Response (`201 Created`):
+
+```json
+{
+  "chat": {
+    "id": "<chat-id>",
+    "matchId": "demo",
+    "text": "What a great shot!",
+    "moderationStatus": "visible",
+    "timestamp": "2026-12-22T06:00:00.000Z",
+    "user": {
+      "id": "<user-id>",
+      "name": "Aarav Sharma"
+    }
+  }
+}
+```
+
+Rules:
+- User identity is always derived from the authenticated JWT; private fields (`email`, `passwordHash`, `role`) are never exposed.
+- Message text is trimmed and validated (`1–500` characters, `400` otherwise).
+- **Rate limit:** Maximum `5` messages per user per `10` seconds (in-memory sliding window). Exceeding the limit returns `429 Too Many Requests` with a `Retry-After` header.
+- **AI Moderation (Gemini):** Moderated server-side via `GEMINI_API_KEY` (optional `GEMINI_MODEL`, default `gemini-2.5-flash`; optional `MODERATION_TIMEOUT_MS`, default `5000`) using the `x-goog-api-key` header before saving or broadcasting:
+  - Ordinary cricket banter and harmless criticism are allowed.
+  - Abusive, hateful, threatening, sexually explicit, or clearly harmful content is rejected with `422 Unprocessable Entity` (not saved, not broadcast).
+  - If the moderation service is unconfigured, times out, fails, or returns malformed output, the endpoint fails safely with `503 Service Unavailable` (nothing is published unmoderated and no API keys or raw provider errors are exposed).
+
 ### WebSocket Live Stream & Replay
 
 Connect using the native WebSocket endpoint on the same HTTP server port:
@@ -434,6 +476,25 @@ Every delivered ball (both replayed and live) uses:
 }
 ```
 
+Accepted fan chat messages are broadcast separately to clients subscribed to the same match using:
+
+```json
+{
+  "type": "chat",
+  "chat": {
+    "id": "<chat-id>",
+    "matchId": "demo",
+    "text": "What a great shot!",
+    "moderationStatus": "visible",
+    "timestamp": "2026-12-22T06:00:00.000Z",
+    "user": {
+      "id": "<user-id>",
+      "name": "Aarav Sharma"
+    }
+  }
+}
+```
+
 #### Replay & Reconnect Behavior
 
 1. On connect, the server registers the client before starting replay and reads the match's committed `scoreboard.lastSeq`.
@@ -465,4 +526,4 @@ npm run preview
 
 ## Current Status
 
-The repository includes the React + Vite frontend scaffold, MongoDB/Mongoose connection config, all five Mongoose data models (`User`, `Match`, `Ball`, `Prediction`, `Chat`), `GET /api/health`, JWT + bcryptjs authentication (`POST /api/auth/signup`, `POST /api/auth/login`, Bearer auth and role authorization middleware, centralized error handling), Match APIs (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=<seq>`), the persistent always-live demo match simulator (`POST /api/matches/:id/simulate`, admin-only), the native WebSocket live delivery & reconnect replay server (`GET /ws?matchId=<id>&since=<seq>`), and match predictions & leaderboard (`POST /api/matches/:id/predictions`, `GET /api/matches/:id/leaderboard`). Chat and Gemini AI features are not implemented yet.
+The repository includes the React + Vite frontend scaffold, MongoDB/Mongoose connection config, all five Mongoose data models (`User`, `Match`, `Ball`, `Prediction`, `Chat`), `GET /api/health`, JWT + bcryptjs authentication (`POST /api/auth/signup`, `POST /api/auth/login`, Bearer auth and role authorization middleware, centralized error handling), Match APIs (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=<seq>`), the persistent always-live demo match simulator (`POST /api/matches/:id/simulate`, admin-only), the native WebSocket live delivery & reconnect replay server (`GET /ws?matchId=<id>&since=<seq>`), match predictions & leaderboard (`POST /api/matches/:id/predictions`, `GET /api/matches/:id/leaderboard`), and real-time fan chat with rate limiting and Gemini AI moderation (`POST /api/matches/:id/chat`).
