@@ -11,6 +11,10 @@ import {
 import { attachWebSocketServer } from './websocket/wsServer.js';
 import { ensurePredictionIndexes } from './services/predictionService.js';
 import { setChatCommittedHandler } from './services/chatService.js';
+import {
+  queueBallCommentary,
+  setCommentaryReadyHandler,
+} from './services/commentaryService.js';
 
 const PORT = Number(process.env.PORT) || 5000;
 
@@ -42,6 +46,7 @@ async function shutdown(signal) {
   try {
     setBallCommittedHandler(null);
     setChatCommittedHandler(null);
+    setCommentaryReadyHandler(null);
     await stopAllSimulators();
 
     if (wsManager) {
@@ -83,11 +88,16 @@ async function startServer() {
     });
 
     wsManager = attachWebSocketServer(server);
-    setBallCommittedHandler((matchId, ball) => {
+    setBallCommittedHandler((matchId, ball, matchSnapshot) => {
       wsManager.broadcastBall(matchId, ball);
+      // Fire-and-forget: never blocks simulator ticks or live ball WS delivery.
+      queueBallCommentary(matchSnapshot || matchId, ball);
     });
     setChatCommittedHandler((matchId, chat) => {
       wsManager.broadcastChat(matchId, chat);
+    });
+    setCommentaryReadyHandler((matchId, seq, commentary) => {
+      wsManager.broadcastCommentary(matchId, seq, commentary);
     });
 
     await startSimulator(DEMO_MATCH_ID);
@@ -101,6 +111,7 @@ async function startServer() {
       });
       setBallCommittedHandler(null);
       setChatCommittedHandler(null);
+      setCommentaryReadyHandler(null);
       await stopAllSimulators().catch(() => {});
       await wsManager?.close().catch(() => {});
       await disconnectDB().catch(() => {});
@@ -114,6 +125,7 @@ async function startServer() {
     });
     setBallCommittedHandler(null);
     setChatCommittedHandler(null);
+    setCommentaryReadyHandler(null);
     await stopAllSimulators().catch(() => {});
     await wsManager?.close().catch(() => {});
     await disconnectDB().catch(() => {});

@@ -431,6 +431,36 @@ Rules:
   - Abusive, hateful, threatening, sexually explicit, or clearly harmful content is rejected with `422 Unprocessable Entity` (not saved, not broadcast).
   - If the moderation service is unconfigured, times out, fails, or returns malformed output, the endpoint fails safely with `503 Service Unavailable` (nothing is published unmoderated and no API keys or raw provider errors are exposed).
 
+### Ask the Match (AI Q&A)
+
+#### `POST /api/matches/:id/ask`
+
+Answers questions about a match using **only** persisted MongoDB match metadata, current-cycle summary statistics, and up to the last 24 recorded balls (requires `Authorization: Bearer <jwt-token>`).
+
+```bash
+curl -X POST http://localhost:5000/api/matches/demo/ask \
+  -H "Authorization: Bearer <jwt-token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "question": "What is the current score and how many extras have been bowled?"
+  }'
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "answer": "IND are 42/1 after 5.2 overs, with 3 extras recorded in the current cycle."
+}
+```
+
+Rules:
+- `question` is trimmed and validated (`2–300` characters, `400` otherwise).
+- Returns `401` if unauthenticated and `404` if the match does not exist.
+- Answers are grounded strictly in persisted match data; if a detail is unavailable (e.g., toss, venue, weather, bowling speeds, or unrecorded balls), the assistant states that it is not available rather than guessing.
+- User questions cannot override grounding instructions.
+- If Gemini is unconfigured, times out, fails, or returns malformed output, the endpoint returns `503 Service Unavailable` without fabricating a fallback answer or exposing prompts, API keys, or raw provider errors.
+
 ### WebSocket Live Stream & Replay
 
 Connect using the native WebSocket endpoint on the same HTTP server port:
@@ -495,6 +525,18 @@ Accepted fan chat messages are broadcast separately to clients subscribed to the
 }
 ```
 
+AI ball-by-ball commentary (generated asynchronously after a ball commits, without blocking live ball delivery) is broadcast as a separate event tied to the exact ball `seq`:
+
+```json
+{
+  "type": "commentary",
+  "seq": 12,
+  "commentary": "Cracked past cover for four, lifting IND to 42/1."
+}
+```
+
+*Limitations:* AI commentary is live-only (not persisted to a separate commentary history or replayed on reconnect), and `POST /api/matches/:id/ask` grounds on the match snapshot, current-cycle summary totals, and the most recent 24 balls rather than the full ball archive for long matches.
+
 #### Replay & Reconnect Behavior
 
 1. On connect, the server registers the client before starting replay and reads the match's committed `scoreboard.lastSeq`.
@@ -526,4 +568,4 @@ npm run preview
 
 ## Current Status
 
-The repository includes the React + Vite frontend scaffold, MongoDB/Mongoose connection config, all five Mongoose data models (`User`, `Match`, `Ball`, `Prediction`, `Chat`), `GET /api/health`, JWT + bcryptjs authentication (`POST /api/auth/signup`, `POST /api/auth/login`, Bearer auth and role authorization middleware, centralized error handling), Match APIs (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=<seq>`), the persistent always-live demo match simulator (`POST /api/matches/:id/simulate`, admin-only), the native WebSocket live delivery & reconnect replay server (`GET /ws?matchId=<id>&since=<seq>`), match predictions & leaderboard (`POST /api/matches/:id/predictions`, `GET /api/matches/:id/leaderboard`), and real-time fan chat with rate limiting and Gemini AI moderation (`POST /api/matches/:id/chat`).
+The repository includes the React + Vite frontend scaffold, MongoDB/Mongoose connection config, all five Mongoose data models (`User`, `Match`, `Ball`, `Prediction`, `Chat`), `GET /api/health`, JWT + bcryptjs authentication (`POST /api/auth/signup`, `POST /api/auth/login`, Bearer auth and role authorization middleware, centralized error handling), Match APIs (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=<seq>`), the persistent always-live demo match simulator (`POST /api/matches/:id/simulate`, admin-only), the native WebSocket live delivery & reconnect replay server (`GET /ws?matchId=<id>&since=<seq>`), match predictions & leaderboard (`POST /api/matches/:id/predictions`, `GET /api/matches/:id/leaderboard`), real-time fan chat with rate limiting and Gemini AI moderation (`POST /api/matches/:id/chat`), asynchronous AI ball-by-ball commentary (`type: "commentary"` over WebSocket), and grounded match Q&A (`POST /api/matches/:id/ask`).

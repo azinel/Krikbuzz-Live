@@ -58,10 +58,10 @@ export function setBallCommittedHandler(handler) {
   onBallCommitted = typeof handler === 'function' ? handler : null;
 }
 
-function notifyBallCommitted(matchId, ballDoc) {
+function notifyBallCommitted(matchId, ballDoc, matchSnapshot = null) {
   if (!onBallCommitted || !ballDoc) return;
   try {
-    onBallCommitted(matchId, ballDoc);
+    onBallCommitted(matchId, ballDoc, matchSnapshot);
   } catch (error) {
     logEvent('error', 'simulator_ball_listener_failed', {
       matchId,
@@ -310,7 +310,7 @@ async function reconcileMatchState(match) {
         message: error?.message,
       });
     });
-    notifyBallCommitted(match.matchId, ball);
+    notifyBallCommitted(match.matchId, ball, updated);
     current = updated.toObject();
   }
 
@@ -471,7 +471,7 @@ export async function runSimulationStep(rawMatchId, options = {}) {
     }
   );
 
-  notifyBallCommitted(match.matchId, savedBall);
+  notifyBallCommitted(match.matchId, savedBall, updatedMatch);
 
   return { action: 'delivery_recorded', match: updatedMatch, ball: savedBall };
 }

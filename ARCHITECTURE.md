@@ -67,3 +67,18 @@ db.predictions.dropIndex("match_1_innings_1_over_1_status_1");
    - `allowed: false` or Gemini `blockReason: "SAFETY"` → rejects with `422` without persisting or broadcasting.
    - Missing key, timeout, HTTP error, or malformed response → fails safely with `503` without persisting, broadcasting, or exposing provider errors or API keys.
 4. `wsServer.broadcastChat()` is kept strictly separate from `broadcastBall()` and `replayAndGoLive()` so chat messages never interfere with ball `seq` replay/ordering.
+
+## AI Commentary & Ask the Match
+
+- **`geminiClient.js`** centralizes Gemini REST transport (`x-goog-api-key` header, `GEMINI_MODEL`, `AbortController` timeout, safe `503` failures, zero key/provider-error exposure) for `moderationService`, `commentaryService`, and `askMatchService`.
+- **AI Ball-by-Ball Commentary (`commentaryService.js`):**
+  - Triggered asynchronously via `queueBallCommentary()` from `server.js` after `wsManager.broadcastBall()` so it never blocks simulator ticks, HTTP responses, or live ball delivery.
+  - Uses only persisted `Match` and `Ball` facts (no invented players/events).
+  - Deduplicates per `(matchId, seq)` with bounded `completedKeys` and `inFlightKeys` sets.
+  - Failures (missing key, timeout, HTTP error, malformed JSON) are logged safely and skipped without affecting ball persistence or live delivery.
+  - Delivered via a separate WebSocket event: `{ "type": "commentary", "seq": <seq>, "commentary": "..." }`.
+- **Ask the Match (`askMatchService.js` / `POST /api/matches/:id/ask`):**
+  - Authenticated endpoint validating `question` (`2–300` chars).
+  - Loads persisted `Match`, current-cycle aggregate stats, and up to the last `24` `Ball` documents before calling Gemini.
+  - System grounding instructions forbid inventing facts and explicitly instruct the model to state when requested information is unavailable; user questions are treated as untrusted data.
+  - Fails safely with `503` when Gemini is unavailable or returns malformed output (no fabricated fallback answers).
