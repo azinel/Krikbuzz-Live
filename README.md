@@ -554,6 +554,14 @@ npm install
 npm run dev
 ```
 
+Vite proxies `/api` to `http://localhost:5000` and `/ws` to `ws://localhost:5000` during development (or override via `VITE_API_URL` and `VITE_WS_URL` in `client/.env`).
+
+Run frontend unit tests:
+
+```bash
+npm test
+```
+
 Build for production:
 
 ```bash
@@ -566,6 +574,11 @@ Preview the production build:
 npm run preview
 ```
 
+Frontend features:
+- **Match Centre (`/`):** Live match cards loaded from `GET /api/matches` with loading skeletons, empty/error states, status pills, team scores, overs, and target/result lines.
+- **Match Detail (`#/matches/:id`):** Live scoreboard with recent-ball ticker and WebSocket connection/reconnect status, newest-first ball-by-ball feed distinguishing AI commentary from pending commentary, **Predict** tab (bucket submission, session predictions, live leaderboard), **Chat** tab (AI-moderated real-time fan chat handling `429`/`422`/`503`), and **Ask AI** tab (`POST /api/matches/:id/ask` with explicit data-grounding notice).
+- **Authentication:** Signup/login modal backed by `/api/auth/*`, JWT stored in `localStorage` (because the current backend returns the JWT in JSON rather than an HttpOnly cookie), client-side expiry check, and automatic session-expired handling on HTTP `401`.
+
 ## Current Status
 
-The repository includes the React + Vite frontend scaffold, MongoDB/Mongoose connection config, all five Mongoose data models (`User`, `Match`, `Ball`, `Prediction`, `Chat`), `GET /api/health`, JWT + bcryptjs authentication (`POST /api/auth/signup`, `POST /api/auth/login`, Bearer auth and role authorization middleware, centralized error handling), Match APIs (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=<seq>`), the persistent always-live demo match simulator (`POST /api/matches/:id/simulate`, admin-only), the native WebSocket live delivery & reconnect replay server (`GET /ws?matchId=<id>&since=<seq>`), match predictions & leaderboard (`POST /api/matches/:id/predictions`, `GET /api/matches/:id/leaderboard`), real-time fan chat with rate limiting and Gemini AI moderation (`POST /api/matches/:id/chat`), asynchronous AI ball-by-ball commentary (`type: "commentary"` over WebSocket), and grounded match Q&A (`POST /api/matches/:id/ask`).
+The repository includes the full React + Vite mobile-first frontend integrated with the backend (Match Centre, live scoreboard, ball-by-ball feed with AI commentary, predictions & leaderboard, AI-moderated fan chat, Ask the Match, and JWT auth modal), MongoDB/Mongoose connection config, all five Mongoose data models (`User`, `Match`, `Ball`, `Prediction`, `Chat`), `GET /api/health`, JWT + bcryptjs authentication (`POST /api/auth/signup`, `POST /api/auth/login`), Match APIs (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=<seq>`), the persistent always-live demo match simulator (`POST /api/matches/:id/simulate`, admin-only), the native WebSocket live delivery & reconnect replay server (`GET /ws?matchId=<id>&since=<seq>`), match predictions & leaderboard (`POST /api/matches/:id/predictions`, `GET /api/matches/:id/leaderboard`), real-time fan chat with rate limiting and Gemini AI moderation (`POST /api/matches/:id/chat`), asynchronous AI ball-by-ball commentary (`type: "commentary"` over WebSocket), and grounded match Q&A (`POST /api/matches/:id/ask`).

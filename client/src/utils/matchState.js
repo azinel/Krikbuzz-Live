@@ -1,0 +1,233 @@
+export function isLegalDelivery(ball) {
+  const type = ball?.extras?.type || 'none';
+  return type !== 'wide' && type !== 'no_ball' && type !== 'penalty';
+}
+
+export function formatOvers(overs = 0, balls = 0) {
+  return `${overs}.${balls}`;
+}
+
+export function getBallBadge(ball) {
+  if (ball?.wicket?.isWicket) {
+    return { label: 'W', variant: 'wicket' };
+  }
+  const extraType = ball?.extras?.type || 'none';
+  if (extraType === 'wide') {
+    const total = (ball.runs || 0) + (ball.extras?.runs || 0);
+    return { label: total > 1 ? `WD+${total - 1}` : 'WD', variant: 'extra' };
+  }
+  if (extraType === 'no_ball') {
+    const bat = ball.runs || 0;
+    return { label: bat > 0 ? `NB+${bat}` : 'NB', variant: 'extra' };
+  }
+  if (extraType === 'bye') {
+    return { label: `B${ball.extras?.runs || 0}`, variant: 'extra' };
+  }
+  if (extraType === 'leg_bye') {
+    return { label: `LB${ball.extras?.runs || 0}`, variant: 'extra' };
+  }
+  if (ball?.runs === 6) {
+    return { label: '6', variant: 'six' };
+  }
+  if (ball?.runs === 4) {
+    return { label: '4', variant: 'four' };
+  }
+  return { label: String(ball?.runs ?? 0), variant: ball?.runs === 0 ? 'dot' : 'run' };
+}
+
+export function formatBallLocation(ball) {
+  return `${ball?.over ?? 0}.${ball?.ball ?? 1}`;
+}
+
+export function mergeBallList(existingBalls, incomingBall) {
+  if (!incomingBall || !Number.isInteger(incomingBall.seq)) {
+    return existingBalls;
+  }
+
+  const exists = existingBalls.some((b) => b.seq === incomingBall.seq);
+  if (exists) {
+    return existingBalls;
+  }
+
+  // Fast path: append when strictly newer than the tail.
+  if (
+    existingBalls.length === 0 ||
+    incomingBall.seq > existingBalls[existingBalls.length - 1].seq
+  ) {
+    return [...existingBalls, incomingBall];
+  }
+
+  const next = [...existingBalls, incomingBall];
+  next.sort((a, b) => a.seq - b.seq);
+  return next;
+}
+
+export function mergeInitialBalls(existingBalls, fetchedBalls) {
+  if (!Array.isArray(fetchedBalls) || fetchedBalls.length === 0) {
+    return existingBalls;
+  }
+  let merged = existingBalls;
+  for (const ball of fetchedBalls) {
+    merged = mergeBallList(merged, ball);
+  }
+  return merged;
+}
+
+export function getHighestSeq(balls) {
+  if (!Array.isArray(balls) || balls.length === 0) return 0;
+  return balls[balls.length - 1].seq || 0;
+}
+
+export function mergeChatList(existingChats, incomingChat) {
+  if (!incomingChat || !incomingChat.id) {
+    return existingChats;
+  }
+  if (existingChats.some((c) => c.id === incomingChat.id)) {
+    return existingChats;
+  }
+  return [...existingChats, incomingChat];
+}
+
+export function applyBallToMatch(match, ball) {
+  if (!match || !ball || !Number.isInteger(ball.seq)) {
+    return match;
+  }
+
+  const sb = match.scoreboard || {
+    battingTeam: match.teams?.home?.shortName || '',
+    bowlingTeam: match.teams?.away?.shortName || '',
+    runs: 0,
+    wickets: 0,
+    overs: 0,
+    balls: 0,
+    target: null,
+    lastSeq: 0,
+    result: '',
+  };
+
+  if (ball.seq <= (sb.lastSeq || 0)) {
+    return match;
+  }
+
+  // If the ball belongs to a different innings than currently displayed (e.g. cycle/innings transition),
+  // avoid guessing swapped team names — caller should re-fetch authoritative match state.
+  if (ball.innings !== match.currentInnings) {
+    return {
+      ...match,
+      currentInnings: ball.innings,
+      scoreboard: {
+        ...sb,
+        lastSeq: ball.seq,
+      },
+    };
+  }
+
+  const totalRuns = (ball.runs || 0) + (ball.extras?.runs || 0);
+  const runs = (sb.runs || 0) + totalRuns;
+  const wickets = ball.wicket?.isWicket
+    ? Math.min(10, (sb.wickets || 0) + 1)
+    : sb.wickets || 0;
+
+  let overs = sb.overs || 0;
+  let balls = sb.balls || 0;
+  if (isLegalDelivery(ball)) {
+    balls += 1;
+    if (balls === 6) {
+      overs += 1;
+      balls = 0;
+    }
+  }
+
+  let status = 'live';
+  let target = sb.target ?? null;
+  let result = sb.result || '';
+  const battingTeam = sb.battingTeam || match.teams?.home?.shortName || '';
+  const bowlingTeam = sb.bowlingTeam || match.teams?.away?.shortName || '';
+
+  const isAllOut = wickets >= 10;
+  const isOversComplete = overs >= (match.totalOvers || 20);
+  const isChaseComplete =
+    match.currentInnings === 2 && target !== null && runs >= target;
+
+  if (match.currentInnings === 1 && (isAllOut || isOversComplete)) {
+    target = runs + 1;
+    status = 'innings_break';
+    result = `${battingTeam} finished on ${runs}/${wickets} (${overs}.${balls}). Target: ${target}`;
+  } else if (
+    match.currentInnings === 2 &&
+    (isChaseComplete || isAllOut || isOversComplete)
+  ) {
+    status = 'completed';
+    if (isChaseComplete) {
+      const wicketsLeft = 10 - wickets;
+      result = `${battingTeam} won by ${wicketsLeft} ${wicketsLeft === 1 ? 'wicket' : 'wickets'}`;
+    } else if (target !== null && runs === target - 1) {
+      result = 'Match tied';
+    } else if (target !== null) {
+      const margin = target - 1 - runs;
+      result = `${bowlingTeam} won by ${margin} ${margin === 1 ? 'run' : 'runs'}`;
+    }
+  }
+
+  return {
+    ...match,
+    status,
+    scoreboard: {
+      ...sb,
+      battingTeam,
+      bowlingTeam,
+      runs,
+      wickets,
+      overs,
+      balls,
+      target,
+      lastSeq: ball.seq,
+      result,
+    },
+  };
+}
+
+export function isJwtExpired(token, nowMs = Date.now()) {
+  if (typeof token !== 'string') return true;
+  const parts = token.split('.');
+  if (parts.length !== 3) return true;
+
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(
+      base64.length + ((4 - (base64.length % 4)) % 4),
+      '='
+    );
+    const jsonStr =
+      typeof atob === 'function'
+        ? atob(padded)
+        : Buffer.from(padded, 'base64').toString('utf8');
+    const payload = JSON.parse(jsonStr);
+    if (typeof payload?.exp !== 'number') return false;
+    return payload.exp * 1000 <= nowMs;
+  } catch {
+    return true;
+  }
+}
+
+export function formatMatchStatus(status) {
+  switch (status) {
+    case 'live':
+      return 'LIVE';
+    case 'innings_break':
+      return 'INNINGS BREAK';
+    case 'completed':
+      return 'COMPLETED';
+    case 'abandoned':
+      return 'ABANDONED';
+    default:
+      return 'UPCOMING';
+  }
+}
+
+export function formatShortTime(isoString) {
+  if (!isoString) return '';
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
