@@ -7,6 +7,8 @@ import {
 
 const MAX_COMMENTARY_LENGTH = 300;
 const MAX_TRACKED_KEYS = 5000;
+export const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 30_000;
+const MAX_RETRY_AFTER_MS = 120_000;
 
 const SYSTEM_INSTRUCTION = [
   'You are a concise, energetic live cricket commentator for Krikbuzz Live.',
@@ -19,7 +21,9 @@ const SYSTEM_INSTRUCTION = [
 ].join('\n');
 
 const inFlightKeys = new Set();
+const inFlightMatches = new Set();
 const completedKeys = new Set();
+const cooldownUntilByMatch = new Map();
 
 let onCommentaryReady = null;
 
@@ -29,7 +33,34 @@ export function setCommentaryReadyHandler(handler) {
 
 export function resetCommentaryCache() {
   inFlightKeys.clear();
+  inFlightMatches.clear();
   completedKeys.clear();
+  cooldownUntilByMatch.clear();
+}
+
+function isLegalBall(ball) {
+  const type = ball?.extras?.type || 'none';
+  return type !== 'wide' && type !== 'no_ball' && type !== 'penalty';
+}
+
+export function shouldGenerateCommentary(match, ball) {
+  if (!ball) return false;
+
+  // Always cover boundaries and wickets.
+  if (ball.runs === 4 || ball.runs === 6 || ball.wicket?.isWicket) {
+    return true;
+  }
+
+  // Cover over completion (only legal deliveries can complete an over).
+  if (isLegalBall(ball)) {
+    const sb = match?.scoreboard;
+    if (sb && typeof sb.balls === 'number' && typeof sb.overs === 'number') {
+      return sb.balls === 0 && sb.overs > 0;
+    }
+    return ball.ball === 6;
+  }
+
+  return false;
 }
 
 function trackCompleted(key) {
@@ -102,12 +133,28 @@ export async function generateBallCommentary(match, ball, options = {}) {
     return null;
   }
 
+  // Skip ordinary deliveries early to avoid unnecessary Gemini calls.
+  if (!shouldGenerateCommentary(match, ball)) {
+    return null;
+  }
+
+  const now = options.nowMs ?? Date.now();
+  const cooldownUntil = cooldownUntilByMatch.get(matchId) || 0;
+  if (now < cooldownUntil) {
+    return null;
+  }
+
   const key = `${matchId}:${seq}`;
-  if (inFlightKeys.has(key) || completedKeys.has(key)) {
+  if (
+    inFlightKeys.has(key) ||
+    completedKeys.has(key) ||
+    inFlightMatches.has(matchId)
+  ) {
     return null;
   }
 
   inFlightKeys.add(key);
+  inFlightMatches.add(matchId);
 
   try {
     const resolvedMatch =
@@ -148,21 +195,40 @@ export async function generateBallCommentary(match, ball, options = {}) {
     notifyCommentaryReady(matchId, seq, commentary);
     return { seq, commentary };
   } catch (error) {
-    // Non-fatal: never interrupt ball persistence or live delivery.
-    logAiEvent('error', 'commentary_generation_skipped', {
-      matchId,
-      seq,
-      statusCode: error?.statusCode,
-    });
+    if (error?.providerHttpStatus === 429) {
+      const baseCooldown = options.cooldownMs ?? DEFAULT_RATE_LIMIT_COOLDOWN_MS;
+      const cooldownMs = Math.min(
+        MAX_RETRY_AFTER_MS,
+        Math.max(baseCooldown, error.retryAfterMs || 0)
+      );
+      cooldownUntilByMatch.set(matchId, (options.nowMs ?? Date.now()) + cooldownMs);
+      logAiEvent('info', 'commentary_rate_limit_cooldown', {
+        matchId,
+        seq,
+        cooldownMs,
+      });
+    } else {
+      // Non-fatal: never interrupt ball persistence or live delivery.
+      logAiEvent('error', 'commentary_generation_skipped', {
+        matchId,
+        seq,
+        statusCode: error?.statusCode,
+      });
+    }
     return null;
   } finally {
     inFlightKeys.delete(key);
+    inFlightMatches.delete(matchId);
   }
 }
 
 export function queueBallCommentary(matchOrId, ball, options = {}) {
   const matchSnapshot =
     typeof matchOrId === 'string' ? { matchId: matchOrId } : matchOrId;
+
+  if (!shouldGenerateCommentary(matchSnapshot, ball)) {
+    return;
+  }
 
   setImmediate(() => {
     void generateBallCommentary(matchSnapshot, ball, options);

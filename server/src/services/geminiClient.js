@@ -37,6 +37,36 @@ export function getGeminiConfig(options = {}, defaultTimeoutMs = DEFAULT_GEMINI_
   return { apiKey, model, timeoutMs };
 }
 
+function redactSecrets(text, apiKey) {
+  if (typeof text !== 'string') return '';
+  let safe = text;
+  if (apiKey) {
+    safe = safe.split(apiKey).join('[REDACTED]');
+  }
+  return safe.replace(/AIza[0-9A-Za-z\-_]{10,}/g, '[REDACTED]').slice(0, 300);
+}
+
+async function extractProviderErrorDetails(response, apiKey) {
+  if (typeof response?.json !== 'function') {
+    return { providerStatus: null, providerMessage: null };
+  }
+  try {
+    const body = await response.json();
+    const rawStatus = body?.error?.status;
+    const rawMessage = body?.error?.message;
+    return {
+      providerStatus:
+        typeof rawStatus === 'string' ? rawStatus.slice(0, 80) : null,
+      providerMessage:
+        typeof rawMessage === 'string'
+          ? redactSecrets(rawMessage, apiKey)
+          : null,
+    };
+  } catch {
+    return { providerStatus: null, providerMessage: null };
+  }
+}
+
 export async function callGeminiRaw({
   systemInstruction,
   userContent,
@@ -48,10 +78,13 @@ export async function callGeminiRaw({
   options = {},
 }) {
   const { apiKey, model, timeoutMs } = getGeminiConfig(options);
+  const apiKeyConfigured = Boolean(apiKey);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 
-  if (!apiKey) {
+  if (!apiKeyConfigured) {
     logAiEvent('error', `${eventPrefix}_not_configured`, {
+      apiKeyConfigured: false,
+      model,
       message: 'GEMINI_API_KEY environment variable is not set',
     });
     throw new AppError(503, `${serviceLabel} is currently unavailable`);
@@ -91,10 +124,16 @@ export async function callGeminiRaw({
     );
   } catch (error) {
     if (error?.name === 'AbortError') {
-      logAiEvent('error', `${eventPrefix}_timeout`, { timeoutMs });
+      logAiEvent('error', `${eventPrefix}_timeout`, {
+        apiKeyConfigured,
+        model,
+        timeoutMs,
+      });
       throw new AppError(503, `${serviceLabel} timed out`);
     }
     logAiEvent('error', `${eventPrefix}_request_failed`, {
+      apiKeyConfigured,
+      model,
       name: error?.name,
     });
     throw new AppError(503, `${serviceLabel} is currently unavailable`);
@@ -103,16 +142,34 @@ export async function callGeminiRaw({
   }
 
   if (!response?.ok) {
+    const { providerStatus, providerMessage } =
+      await extractProviderErrorDetails(response, apiKey);
+    const retryAfterHeader =
+      typeof response?.headers?.get === 'function'
+        ? response.headers.get('retry-after')
+        : null;
+    const retryAfterSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
     logAiEvent('error', `${eventPrefix}_provider_error`, {
+      apiKeyConfigured,
+      model,
       status: response?.status,
+      ...(providerStatus ? { providerStatus } : {}),
+      ...(providerMessage ? { providerMessage } : {}),
     });
-    throw new AppError(503, `${serviceLabel} is currently unavailable`);
+    const err = new AppError(503, `${serviceLabel} is currently unavailable`);
+    err.providerHttpStatus = response?.status ?? null;
+    if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+      err.retryAfterMs = Math.round(retryAfterSec * 1000);
+    }
+    throw err;
   }
 
   try {
     return await response.json();
   } catch {
     logAiEvent('error', `${eventPrefix}_invalid_response`, {
+      apiKeyConfigured,
+      model,
       reason: 'non_json_provider_body',
     });
     throw new AppError(503, `${serviceLabel} returned an invalid response`);
