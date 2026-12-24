@@ -1,6 +1,6 @@
 import { useAuth } from '../context/AuthContext.jsx';
 
-export default function Header({ onNavigateHome, onOpenAuth, showBack }) {
+export default function Header({ onNavigateHome, onOpenAuth, showBack, isOnline = true }) {
   const { user, isAuthenticated, logout } = useAuth();
 
   return (
@@ -48,6 +48,16 @@ export default function Header({ onNavigateHome, onOpenAuth, showBack }) {
         </div>
 
         <nav className="topbar-actions" aria-label="Account navigation">
+          <span
+            className={`network-pill ${isOnline ? 'online' : 'offline'}`}
+            role="status"
+            aria-live="polite"
+            aria-label={isOnline ? 'Connection status: online' : 'Connection status: offline'}
+          >
+            <span className="network-dot" aria-hidden="true" />
+            <span>{isOnline ? 'Online' : 'Offline'}</span>
+          </span>
+
           {isAuthenticated ? (
             <>
               <span className="user-pill" title={`Signed in as ${user.name}`}>

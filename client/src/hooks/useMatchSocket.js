@@ -13,14 +13,27 @@ export function useMatchSocket({
   onBall,
   onChat,
   onCommentary,
+  onInningsSummary,
   onAuthError,
 }) {
   const [status, setStatus] = useState(enabled ? 'connecting' : 'idle');
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
 
   const lastSeqRef = useRef(initialSince);
-  const callbacksRef = useRef({ onBall, onChat, onCommentary, onAuthError });
-  callbacksRef.current = { onBall, onChat, onCommentary, onAuthError };
+  const callbacksRef = useRef({
+    onBall,
+    onChat,
+    onCommentary,
+    onInningsSummary,
+    onAuthError,
+  });
+  callbacksRef.current = {
+    onBall,
+    onChat,
+    onCommentary,
+    onInningsSummary,
+    onAuthError,
+  };
 
   useEffect(() => {
     if (initialSince > lastSeqRef.current) {
@@ -90,6 +103,12 @@ export function useMatchSocket({
           typeof data.commentary === 'string'
         ) {
           callbacksRef.current.onCommentary?.(data.seq, data.commentary);
+        } else if (
+          data?.type === 'innings_summary' &&
+          data.summary &&
+          typeof data.summary === 'object'
+        ) {
+          callbacksRef.current.onInningsSummary?.(data.summary);
         }
       };
 

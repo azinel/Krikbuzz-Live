@@ -114,6 +114,16 @@ export const api = {
       { signal }
     );
   },
+  getInningsSummaries(matchId, { cycleStartSeq, limit = 10, signal } = {}) {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (cycleStartSeq !== undefined && cycleStartSeq !== null) {
+      params.set('cycleStartSeq', String(cycleStartSeq));
+    }
+    return request(
+      `/api/matches/${encodeURIComponent(matchId)}/summaries?${params.toString()}`,
+      { signal }
+    );
+  },
   getLeaderboard(matchId, { page = 1, limit = 20, signal } = {}) {
     return request(
       `/api/matches/${encodeURIComponent(matchId)}/leaderboard?page=${page}&limit=${limit}`,
@@ -143,5 +153,34 @@ export const api = {
       body: { question },
       token,
     });
+  },
+  getVapidPublicKey({ signal } = {}) {
+    return request('/api/push/vapid-public-key', { signal });
+  },
+  getPushStatus(matchId, token, { signal } = {}) {
+    return request(
+      `/api/matches/${encodeURIComponent(matchId)}/push/status`,
+      { token, signal }
+    );
+  },
+  subscribePush(matchId, subscription, token) {
+    return request(
+      `/api/matches/${encodeURIComponent(matchId)}/push/subscribe`,
+      {
+        method: 'POST',
+        body: { subscription },
+        token,
+      }
+    );
+  },
+  unsubscribePush(matchId, endpoint, token) {
+    return request(
+      `/api/matches/${encodeURIComponent(matchId)}/push/subscribe`,
+      {
+        method: 'DELETE',
+        body: { endpoint },
+        token,
+      }
+    );
   },
 };

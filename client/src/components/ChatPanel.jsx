@@ -5,7 +5,7 @@ import { formatShortTime } from '../utils/matchState.js';
 
 const MAX_LENGTH = 500;
 
-export default function ChatPanel({ matchId, messages, onOpenAuth }) {
+export default function ChatPanel({ matchId, messages, isOnline = true, onOpenAuth }) {
   const { token, user, isAuthenticated } = useAuth();
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -23,6 +23,11 @@ export default function ChatPanel({ matchId, messages, onOpenAuth }) {
     setErrorTone('error');
 
     const trimmed = text.trim();
+    if (!isOnline) {
+      setErrorTone('warning');
+      setError('You are offline. Reconnect to send chat messages.');
+      return;
+    }
     if (!trimmed) {
       setError('Enter a message before sending.');
       return;
@@ -116,6 +121,12 @@ export default function ChatPanel({ matchId, messages, onOpenAuth }) {
             </div>
           )}
 
+          {!isOnline && (
+            <div className="alert alert-warning" role="status">
+              Offline — sending chat messages is unavailable until you reconnect.
+            </div>
+          )}
+
           <div className="field">
             <label htmlFor="chat-input" className="sr-only">
               Chat message
@@ -126,8 +137,8 @@ export default function ChatPanel({ matchId, messages, onOpenAuth }) {
               maxLength={MAX_LENGTH}
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder="Share cricket banter (max 5 msgs / 10s)…"
-              disabled={sending}
+              placeholder={isOnline ? 'Share cricket banter (max 5 msgs / 10s)…' : 'Offline — chat disabled'}
+              disabled={sending || !isOnline}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
@@ -144,9 +155,9 @@ export default function ChatPanel({ matchId, messages, onOpenAuth }) {
             <button
               type="submit"
               className="btn btn-primary btn-sm"
-              disabled={sending || !text.trim()}
+              disabled={sending || !isOnline || !text.trim()}
             >
-              {sending ? 'Moderating…' : 'Send'}
+              {!isOnline ? 'Offline' : sending ? 'Moderating…' : 'Send'}
             </button>
           </div>
         </form>

@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../services/api.js';
+import {
+  loadCachedScorecard,
+  saveCachedScorecard,
+} from '../services/offlineCache.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useMatchSocket } from '../hooks/useMatchSocket.js';
 import {
@@ -8,8 +12,11 @@ import {
   mergeBallList,
   mergeChatList,
   mergeInitialBalls,
+  mergeInningsSummaries,
 } from '../utils/matchState.js';
 import Scoreboard from './Scoreboard.jsx';
+import WicketAlertsButton from './WicketAlertsButton.jsx';
+import InningsSummaryPanel from './InningsSummaryPanel.jsx';
 import BallFeed from './BallFeed.jsx';
 import PredictionsPanel from './PredictionsPanel.jsx';
 import ChatPanel from './ChatPanel.jsx';
@@ -21,21 +28,25 @@ const TABS = [
   { id: 'ask', label: 'Ask AI' },
 ];
 
-export default function MatchDetail({ matchId, onBack, onOpenAuth }) {
+export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAuth }) {
   const { token, isAuthenticated, logout } = useAuth();
   const [match, setMatch] = useState(null);
   const [balls, setBalls] = useState([]);
   const [chats, setChats] = useState([]);
+  const [summaries, setSummaries] = useState([]);
   const [commentaryMap, setCommentaryMap] = useState({});
   const [pendingCommentarySeqs, setPendingCommentarySeqs] = useState(() => new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [isStaleOffline, setIsStaleOffline] = useState(false);
+  const [cachedAt, setCachedAt] = useState(null);
   const [activeTab, setActiveTab] = useState('predict');
   const [leaderboardRefreshKey, setLeaderboardRefreshKey] = useState(0);
 
   const initialSeqRef = useRef(0);
   const pendingTimersRef = useRef(new Map());
   const prevOversRef = useRef(0);
+  const prevOnlineRef = useRef(isOnline);
 
   const clearPendingTimer = useCallback((seq) => {
     const timer = pendingTimersRef.current.get(seq);
@@ -56,6 +67,9 @@ export default function MatchDetail({ matchId, onBack, onOpenAuth }) {
       const data = await api.getMatch(matchId, { signal });
       if (data?.match) {
         setMatch(data.match);
+        setIsStaleOffline(false);
+        setCachedAt(Date.now());
+        saveCachedScorecard(data.match);
         prevOversRef.current = data.match.scoreboard?.overs ?? 0;
       }
     } catch {
@@ -70,27 +84,65 @@ export default function MatchDetail({ matchId, onBack, onOpenAuth }) {
 
     setLoading(true);
     setError('');
+    setIsStaleOffline(false);
+    setCachedAt(null);
     setMatch(null);
     setBalls([]);
     setChats([]);
+    setSummaries([]);
     setCommentaryMap({});
     setPendingCommentarySeqs(new Set());
     initialSeqRef.current = 0;
 
+    if (!isOnline) {
+      const cached = loadCachedScorecard(matchId);
+      if (cached) {
+        setMatch(cached.match);
+        setCachedAt(cached.cachedAt);
+        setIsStaleOffline(true);
+        prevOversRef.current = cached.match.scoreboard?.overs ?? 0;
+      } else {
+        setError(
+          'You are offline and no cached scorecard is available for this match yet.'
+        );
+      }
+      setLoading(false);
+      return () => {
+        controller.abort();
+        timersMap.clear();
+      };
+    }
+
     (async () => {
       try {
-        const [matchData, ballsData] = await Promise.all([
+        const [matchData, ballsData, summariesData] = await Promise.all([
           api.getMatch(matchId, { signal: controller.signal }),
           api.getMatchBalls(matchId, 0, { signal: controller.signal }),
+          api.getInningsSummaries(matchId, { signal: controller.signal }).catch(() => null),
         ]);
 
         if (controller.signal.aborted) return;
 
         const fetchedMatch = matchData?.match || null;
         const fetchedBalls = Array.isArray(ballsData?.balls) ? ballsData.balls : [];
+        const fetchedSummaries = Array.isArray(summariesData?.summaries)
+          ? summariesData.summaries
+          : [];
 
+        if (fetchedMatch) {
+          saveCachedScorecard(fetchedMatch);
+          setCachedAt(Date.now());
+        }
         setMatch(fetchedMatch);
+        setIsStaleOffline(false);
         prevOversRef.current = fetchedMatch?.scoreboard?.overs ?? 0;
+        setSummaries((prev) => {
+          let merged = prev;
+          for (const item of fetchedSummaries) {
+            merged = mergeInningsSummaries(merged, item);
+          }
+          return merged;
+        });
         setBalls((prev) => {
           const merged = mergeInitialBalls(prev, fetchedBalls);
           initialSeqRef.current = getHighestSeq(merged);
@@ -98,7 +150,15 @@ export default function MatchDetail({ matchId, onBack, onOpenAuth }) {
         });
       } catch (err) {
         if (err?.name === 'AbortError') return;
-        setError(err.message || 'Failed to load match details.');
+        const cached = loadCachedScorecard(matchId);
+        if (cached) {
+          setMatch(cached.match);
+          setCachedAt(cached.cachedAt);
+          setIsStaleOffline(true);
+          prevOversRef.current = cached.match.scoreboard?.overs ?? 0;
+        } else {
+          setError(err.message || 'Failed to load match details.');
+        }
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false);
@@ -113,7 +173,52 @@ export default function MatchDetail({ matchId, onBack, onOpenAuth }) {
       }
       timersMap.clear();
     };
-  }, [matchId]);
+  }, [matchId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Track offline/online transitions cleanly so displayed scorecards are never misrepresented as live.
+  useEffect(() => {
+    const wasOnline = prevOnlineRef.current;
+    prevOnlineRef.current = isOnline;
+
+    if (!isOnline && match) {
+      setIsStaleOffline(true);
+      return;
+    }
+
+    if (!wasOnline && isOnline) {
+      const controller = new AbortController();
+      (async () => {
+        try {
+          const [matchData, ballsData] = await Promise.all([
+            api.getMatch(matchId, { signal: controller.signal }),
+            api.getMatchBalls(matchId, initialSeqRef.current || 0, {
+              signal: controller.signal,
+            }),
+          ]);
+          if (controller.signal.aborted) return;
+          if (matchData?.match) {
+            setMatch(matchData.match);
+            setCachedAt(Date.now());
+            setIsStaleOffline(false);
+            setError('');
+            saveCachedScorecard(matchData.match);
+            prevOversRef.current = matchData.match.scoreboard?.overs ?? 0;
+          }
+          if (Array.isArray(ballsData?.balls) && ballsData.balls.length > 0) {
+            setBalls((prev) => {
+              const merged = mergeInitialBalls(prev, ballsData.balls);
+              initialSeqRef.current = getHighestSeq(merged);
+              return merged;
+            });
+          }
+        } catch {
+          // Stay marked stale if reconnection failed.
+        }
+      })();
+      return () => controller.abort();
+    }
+    return undefined;
+  }, [isOnline, matchId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleBall = useCallback(
     (ball) => {
@@ -152,6 +257,8 @@ export default function MatchDetail({ matchId, onBack, onOpenAuth }) {
         if (inningsChanged || becameSettledState) {
           syncMatch();
         }
+        saveCachedScorecard(next);
+        setCachedAt(Date.now());
         return next;
       });
     },
@@ -170,6 +277,10 @@ export default function MatchDetail({ matchId, onBack, onOpenAuth }) {
     [clearPendingTimer]
   );
 
+  const handleInningsSummary = useCallback((summary) => {
+    setSummaries((prev) => mergeInningsSummaries(prev, summary));
+  }, []);
+
   const handleWsAuthError = useCallback(() => {
     logout('Your session expired or became invalid. Please sign in again.');
     onOpenAuth('login');
@@ -178,11 +289,12 @@ export default function MatchDetail({ matchId, onBack, onOpenAuth }) {
   const { status: wsStatus, reconnectAttempt } = useMatchSocket({
     matchId,
     token,
-    enabled: Boolean(isAuthenticated && match && !loading),
+    enabled: Boolean(isAuthenticated && match && !loading && isOnline),
     initialSince: initialSeqRef.current || match?.scoreboard?.lastSeq || 0,
     onBall: handleBall,
     onChat: handleChat,
     onCommentary: handleCommentary,
+    onInningsSummary: handleInningsSummary,
     onAuthError: handleWsAuthError,
   });
 
@@ -213,8 +325,13 @@ export default function MatchDetail({ matchId, onBack, onOpenAuth }) {
     return (
       <section className="page-container">
         <div className="empty-card" role="alert">
-          <h1>Match unavailable</h1>
-          <p className="muted">{error || 'The requested match could not be found.'}</p>
+          <h1>{isOnline ? 'Match unavailable' : 'Offline — no cached scorecard'}</h1>
+          <p className="muted">
+            {error ||
+              (isOnline
+                ? 'The requested match could not be found.'
+                : 'Visit this match while online to save its scorecard for offline viewing.')}
+          </p>
           <button type="button" className="btn btn-primary" onClick={onBack}>
             &larr; Back to Match Centre
           </button>
@@ -232,10 +349,27 @@ export default function MatchDetail({ matchId, onBack, onOpenAuth }) {
         reconnectAttempt={reconnectAttempt}
         isAuthenticated={isAuthenticated}
         onOpenAuth={onOpenAuth}
+        isOnline={isOnline}
+        isStaleOffline={isStaleOffline}
+        cachedAt={cachedAt}
       />
+
+      <div className="alerts-bar">
+        <WicketAlertsButton
+          matchId={match.matchId}
+          token={token}
+          isAuthenticated={isAuthenticated}
+          isOnline={isOnline}
+          onOpenAuth={onOpenAuth}
+        />
+      </div>
 
       <div className="detail-grid">
         <div className="detail-primary">
+          <InningsSummaryPanel
+            summaries={summaries}
+            currentCycleStartSeq={match.cycleStartSeq ?? 0}
+          />
           <BallFeed
             balls={balls}
             commentaryMap={commentaryMap}
@@ -273,6 +407,7 @@ export default function MatchDetail({ matchId, onBack, onOpenAuth }) {
             {activeTab === 'predict' && (
               <PredictionsPanel
                 match={match}
+                isOnline={isOnline}
                 refreshKey={leaderboardRefreshKey}
                 onOpenAuth={onOpenAuth}
               />
@@ -281,12 +416,14 @@ export default function MatchDetail({ matchId, onBack, onOpenAuth }) {
               <ChatPanel
                 matchId={match.matchId}
                 messages={chats}
+                isOnline={isOnline}
                 onOpenAuth={onOpenAuth}
               />
             )}
             {activeTab === 'ask' && (
               <AskMatchPanel
                 matchId={match.matchId}
+                isOnline={isOnline}
                 onOpenAuth={onOpenAuth}
               />
             )}

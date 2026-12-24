@@ -4,6 +4,7 @@ import AuthModal from './components/AuthModal.jsx';
 import MatchCentre from './components/MatchCentre.jsx';
 import MatchDetail from './components/MatchDetail.jsx';
 import { useAuth } from './context/AuthContext.jsx';
+import { useOnlineStatus } from './hooks/useOnlineStatus.js';
 
 function parseMatchIdFromHash() {
   const hash = window.location.hash || '';
@@ -13,6 +14,7 @@ function parseMatchIdFromHash() {
 
 export default function App() {
   const { sessionNotice, clearNotice } = useAuth();
+  const isOnline = useOnlineStatus();
   const [selectedMatchId, setSelectedMatchId] = useState(parseMatchIdFromHash);
   const [authModalMode, setAuthModalMode] = useState(null);
 
@@ -38,6 +40,7 @@ export default function App() {
     <div className="app-shell">
       <Header
         showBack={Boolean(selectedMatchId)}
+        isOnline={isOnline}
         onNavigateHome={navigateHome}
         onOpenAuth={(mode) => setAuthModalMode(mode)}
       />
@@ -69,11 +72,12 @@ export default function App() {
         {selectedMatchId ? (
           <MatchDetail
             matchId={selectedMatchId}
+            isOnline={isOnline}
             onBack={navigateHome}
             onOpenAuth={(mode) => setAuthModalMode(mode)}
           />
         ) : (
-          <MatchCentre onSelectMatch={openMatch} />
+          <MatchCentre isOnline={isOnline} onSelectMatch={openMatch} />
         )}
       </main>
 

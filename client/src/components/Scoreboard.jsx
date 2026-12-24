@@ -3,8 +3,12 @@ import {
   formatOvers,
   getBallBadge,
 } from '../utils/matchState.js';
+import { formatOfflineTimestamp } from '../services/offlineCache.js';
 
-function getConnectionLabel(wsStatus, isAuthenticated, reconnectAttempt) {
+function getConnectionLabel(wsStatus, isAuthenticated, reconnectAttempt, isOnline) {
+  if (!isOnline) {
+    return { text: 'Offline — live updates paused', tone: 'warn' };
+  }
   if (!isAuthenticated) {
     return { text: 'Sign in for live stream', tone: 'muted' };
   }
@@ -30,19 +34,35 @@ export default function Scoreboard({
   reconnectAttempt,
   isAuthenticated,
   onOpenAuth,
+  isOnline = true,
+  isStaleOffline = false,
+  cachedAt = null,
 }) {
   const sb = match.scoreboard || {};
   const recentBalls = balls.slice(-12);
-  const conn = getConnectionLabel(wsStatus, isAuthenticated, reconnectAttempt);
+  const conn = getConnectionLabel(wsStatus, isAuthenticated, reconnectAttempt, isOnline);
 
   return (
     <section className="scoreboard-card" aria-label="Live scoreboard">
+      {isStaleOffline && (
+        <div className="offline-scorecard-banner" role="status" aria-live="polite">
+          <strong>Offline &mdash; last updated {formatOfflineTimestamp(cachedAt)}</strong>
+          <span>Showing cached public scorecard. Scores are not live.</span>
+        </div>
+      )}
+
       <div className="scoreboard-top">
         <div className="scoreboard-badges">
-          <span className={`status-pill status-${match.status}`}>
-            {match.status === 'live' && <span className="pulse-dot" aria-hidden="true" />}
-            {formatMatchStatus(match.status)}
-          </span>
+          {isStaleOffline ? (
+            <span className="status-pill status-offline-cached">
+              OFFLINE &bull; CACHED
+            </span>
+          ) : (
+            <span className={`status-pill status-${match.status}`}>
+              {match.status === 'live' && <span className="pulse-dot" aria-hidden="true" />}
+              {formatMatchStatus(match.status)}
+            </span>
+          )}
           <span className="meta-chip">
             {match.format} &bull; {match.totalOvers} overs
           </span>

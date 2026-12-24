@@ -5,6 +5,7 @@ import {
   settlePredictionsAfterBall,
   voidAllPendingPredictions,
 } from './predictionService.js';
+import { detectCompletedInnings } from './inningsSummaryService.js';
 
 export const DEMO_MATCH_ID = 'demo';
 export const DEFAULT_INTERVAL_MS = 2500;
@@ -53,9 +54,38 @@ const BATTER_NAMES = [
 
 const activeSimulators = new Map();
 let onBallCommitted = null;
+let onInningsCompleted = null;
+let leaderCoordinator = null;
+
+export function setLeaderCoordinator(coordinator) {
+  leaderCoordinator =
+    coordinator && typeof coordinator.acquireOrRenew === 'function'
+      ? coordinator
+      : null;
+}
 
 export function setBallCommittedHandler(handler) {
   onBallCommitted = typeof handler === 'function' ? handler : null;
+}
+
+export function setInningsCompletedHandler(handler) {
+  onInningsCompleted = typeof handler === 'function' ? handler : null;
+}
+
+function notifyInningsCompleted(prevMatch, updatedMatch) {
+  if (!onInningsCompleted || !updatedMatch) return;
+  const completedInnings = detectCompletedInnings(prevMatch, updatedMatch);
+  if (!completedInnings) return;
+  try {
+    onInningsCompleted(updatedMatch, completedInnings);
+  } catch (error) {
+    logEvent('error', 'simulator_innings_summary_listener_failed', {
+      matchId: updatedMatch.matchId,
+      innings: completedInnings,
+      name: error?.name,
+      message: error?.message,
+    });
+  }
 }
 
 function notifyBallCommitted(matchId, ballDoc, matchSnapshot = null) {
@@ -311,6 +341,7 @@ async function reconcileMatchState(match) {
       });
     });
     notifyBallCommitted(match.matchId, ball, updated);
+    notifyInningsCompleted(current, updated);
     current = updated.toObject();
   }
 
@@ -472,6 +503,7 @@ export async function runSimulationStep(rawMatchId, options = {}) {
   );
 
   notifyBallCommitted(match.matchId, savedBall, updatedMatch);
+  notifyInningsCompleted(match, updatedMatch);
 
   return { action: 'delivery_recorded', match: updatedMatch, ball: savedBall };
 }
@@ -520,7 +552,15 @@ export async function startSimulator(rawMatchId = DEMO_MATCH_ID, options = {}) {
   const executeTick = () => {
     if (state.inFlight) return;
     state.inFlight = true;
-    state.currentTickPromise = runSimulationStep(matchId)
+    state.currentTickPromise = (async () => {
+      if (leaderCoordinator) {
+        const isLeader = await leaderCoordinator.acquireOrRenew(matchId);
+        if (!isLeader) {
+          return;
+        }
+      }
+      await runSimulationStep(matchId);
+    })()
       .catch((error) => {
         logEvent('error', 'simulator_tick_failed', {
           matchId,
@@ -561,6 +601,10 @@ export async function stopSimulator(rawMatchId) {
 
   if (state.currentTickPromise) {
     await state.currentTickPromise;
+  }
+
+  if (leaderCoordinator && typeof leaderCoordinator.release === 'function') {
+    await leaderCoordinator.release(matchId).catch(() => {});
   }
 
   logEvent('info', 'simulator_stopped', { matchId });

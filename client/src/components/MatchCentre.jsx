@@ -1,24 +1,59 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../services/api.js';
+import {
+  formatOfflineTimestamp,
+  loadCachedMatchList,
+  saveCachedMatchList,
+} from '../services/offlineCache.js';
 import { formatMatchStatus, formatOvers } from '../utils/matchState.js';
 
-export default function MatchCentre({ onSelectMatch }) {
+export default function MatchCentre({ isOnline = true, onSelectMatch }) {
   const [matches, setMatches] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [isStaleOffline, setIsStaleOffline] = useState(false);
+  const [cachedAt, setCachedAt] = useState(null);
 
   const fetchMatches = useCallback(async (signal) => {
     setError('');
+    if (!isOnline) {
+      const cached = loadCachedMatchList();
+      if (cached && cached.matches.length > 0) {
+        setMatches(cached.matches);
+        setCachedAt(cached.cachedAt);
+        setIsStaleOffline(true);
+      } else {
+        setMatches([]);
+        setIsStaleOffline(false);
+        setError('You are offline and no cached matches are available yet.');
+      }
+      setLoading(false);
+      return;
+    }
+
     try {
       const data = await api.getMatches({ page: 1, limit: 20, signal });
-      setMatches(Array.isArray(data?.matches) ? data.matches : []);
+      const fetched = Array.isArray(data?.matches) ? data.matches : [];
+      setMatches(fetched);
+      setIsStaleOffline(false);
+      setCachedAt(Date.now());
+      if (fetched.length > 0) {
+        saveCachedMatchList(fetched);
+      }
     } catch (err) {
       if (err?.name === 'AbortError') return;
-      setError(err.message || 'Failed to load matches.');
+      const cached = loadCachedMatchList();
+      if (cached && cached.matches.length > 0) {
+        setMatches(cached.matches);
+        setCachedAt(cached.cachedAt);
+        setIsStaleOffline(true);
+      } else {
+        setError(err.message || 'Failed to load matches.');
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isOnline]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -42,11 +77,18 @@ export default function MatchCentre({ onSelectMatch }) {
             setLoading(true);
             fetchMatches();
           }}
-          disabled={loading}
+          disabled={loading || !isOnline}
         >
           Refresh
         </button>
       </div>
+
+      {isStaleOffline && (
+        <div className="offline-scorecard-banner" role="status" aria-live="polite" style={{ marginBottom: '1rem' }}>
+          <strong>Offline &mdash; last updated {formatOfflineTimestamp(cachedAt)}</strong>
+          <span>Showing cached public match list. Scores are not live.</span>
+        </div>
+      )}
 
       {loading && (
         <div className="match-grid" aria-busy="true" aria-label="Loading matches">
@@ -101,12 +143,18 @@ export default function MatchCentre({ onSelectMatch }) {
                 className="match-card"
               >
                 <div className="match-card-top">
-                  <span
-                    className={`status-pill status-${match.status}`}
-                  >
-                    {isLive && <span className="pulse-dot" aria-hidden="true" />}
-                    {formatMatchStatus(match.status)}
-                  </span>
+                  {isStaleOffline ? (
+                    <span className="status-pill status-offline-cached">
+                      OFFLINE &bull; CACHED
+                    </span>
+                  ) : (
+                    <span
+                      className={`status-pill status-${match.status}`}
+                    >
+                      {isLive && <span className="pulse-dot" aria-hidden="true" />}
+                      {formatMatchStatus(match.status)}
+                    </span>
+                  )}
                   <span className="match-format">
                     {match.format} &bull; {match.totalOvers} ov
                   </span>

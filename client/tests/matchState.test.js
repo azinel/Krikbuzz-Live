@@ -5,11 +5,13 @@ import {
   formatOvers,
   getBallBadge,
   getHighestSeq,
+  getSummaryFailureMessage,
   isJwtExpired,
   isLegalDelivery,
   mergeBallList,
   mergeChatList,
   mergeInitialBalls,
+  mergeInningsSummaries,
 } from '../src/utils/matchState.js';
 
 function makeBaseMatch(overrides = {}) {
@@ -113,4 +115,52 @@ test('isJwtExpired detects expired, valid, and malformed tokens', () => {
   assert.equal(isJwtExpired(validTok), false);
   assert.equal(isJwtExpired(expiredTok), true);
   assert.equal(isJwtExpired('not-a-jwt'), true);
+});
+
+test('mergeInningsSummaries upserts by cycle and innings, prevents stale pending overwrite, and sorts cleanly', () => {
+  let list = [];
+  list = mergeInningsSummaries(list, {
+    cycleStartSeq: 0,
+    innings: 1,
+    status: 'pending',
+    overview: '',
+    highlights: [],
+  });
+  assert.equal(list.length, 1);
+  assert.equal(list[0].status, 'pending');
+
+  list = mergeInningsSummaries(list, {
+    cycleStartSeq: 0,
+    innings: 1,
+    status: 'completed',
+    overview: 'IND finished on 52/2.',
+    highlights: ['H1', 'H2', 'H3'],
+  });
+  assert.equal(list[0].status, 'completed');
+  assert.equal(list[0].highlights.length, 3);
+
+  // Stale pending event must not overwrite completed summary.
+  const unchanged = mergeInningsSummaries(list, {
+    cycleStartSeq: 0,
+    innings: 1,
+    status: 'pending',
+  });
+  assert.equal(unchanged[0].status, 'completed');
+  assert.deepEqual(unchanged[0].highlights, ['H1', 'H2', 'H3']);
+
+  // Cycle 1 innings 1 sorts ahead of cycle 0; innings 2 follows innings 1 within same cycle.
+  list = mergeInningsSummaries(list, { cycleStartSeq: 0, innings: 2, status: 'failed' });
+  list = mergeInningsSummaries(list, { cycleStartSeq: 20, innings: 1, status: 'completed', overview: 'New', highlights: ['A', 'B', 'C'] });
+  assert.deepEqual(
+    list.map((s) => `${s.cycleStartSeq}:${s.innings}`),
+    ['20:1', '0:1', '0:2']
+  );
+});
+
+test('getSummaryFailureMessage returns honest user-facing messages', () => {
+  assert.match(getSummaryFailureMessage('ai_rate_limited'), /quota/i);
+  assert.match(getSummaryFailureMessage('ai_timeout'), /timed out/i);
+  assert.match(getSummaryFailureMessage('insufficient_data'), /ball data/i);
+  assert.match(getSummaryFailureMessage('invalid_response'), /format/i);
+  assert.match(getSummaryFailureMessage('unknown'), /unavailable/i);
 });

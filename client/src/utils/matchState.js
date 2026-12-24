@@ -88,6 +88,54 @@ export function mergeChatList(existingChats, incomingChat) {
   return [...existingChats, incomingChat];
 }
 
+export function mergeInningsSummaries(existingSummaries, incomingSummary) {
+  if (
+    !incomingSummary ||
+    typeof incomingSummary !== 'object' ||
+    !Number.isInteger(incomingSummary.innings) ||
+    !Number.isInteger(incomingSummary.cycleStartSeq)
+  ) {
+    return existingSummaries;
+  }
+
+  const key = (s) => `${s.cycleStartSeq}:${s.innings}`;
+  const incomingKey = key(incomingSummary);
+  const idx = existingSummaries.findIndex((s) => key(s) === incomingKey);
+
+  let next;
+  if (idx === -1) {
+    next = [...existingSummaries, incomingSummary];
+  } else {
+    const current = existingSummaries[idx];
+    // Never let a stale pending update overwrite a completed summary.
+    if (current.status === 'completed' && incomingSummary.status === 'pending') {
+      return existingSummaries;
+    }
+    next = [...existingSummaries];
+    next[idx] = { ...current, ...incomingSummary };
+  }
+
+  next.sort(
+    (a, b) => b.cycleStartSeq - a.cycleStartSeq || a.innings - b.innings
+  );
+  return next;
+}
+
+export function getSummaryFailureMessage(failureReason) {
+  switch (failureReason) {
+    case 'ai_rate_limited':
+      return 'AI innings summary is unavailable right now because the AI quota was reached.';
+    case 'ai_timeout':
+      return 'AI innings summary timed out before finishing. No fallback summary was generated.';
+    case 'insufficient_data':
+      return 'Not enough persisted ball data was available to generate an innings summary.';
+    case 'invalid_response':
+      return 'AI returned an incomplete summary format, so it was not displayed.';
+    default:
+      return 'AI innings summary is currently unavailable. Please check back later.';
+  }
+}
+
 export function applyBallToMatch(match, ball) {
   if (!match || !ball || !Number.isInteger(ball.seq)) {
     return match;

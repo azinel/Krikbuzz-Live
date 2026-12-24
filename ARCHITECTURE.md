@@ -82,3 +82,55 @@ db.predictions.dropIndex("match_1_innings_1_over_1_status_1");
   - Loads persisted `Match`, current-cycle aggregate stats, and up to the last `24` `Ball` documents before calling Gemini.
   - System grounding instructions forbid inventing facts and explicitly instruct the model to state when requested information is unavailable; user questions are treated as untrusted data.
   - Fails safely with `503` when Gemini is unavailable or returns malformed output (no fabricated fallback answers).
+
+## Multi-Instance WebSocket Scaling (Redis Pub/Sub)
+
+- **`server/src/config/redis.js`** enables horizontal scaling across multiple backend instances when `REDIS_URL` is configured (and degrades cleanly to `single-instance` mode when unset, never claiming `multiInstanceReady: true` unless both pub and sub clients are connected and subscribed to all channels).
+- **Distributed event channels:**
+  - `krikbuzz:events:ball` — Published after MongoDB persistence (`Ball.create` + `Match.findOneAndUpdate`) and prediction settlement succeed. Envelope: `{ eventId, originInstanceId, type: "ball", matchId, seq, ball, publishedAt }`.
+  - `krikbuzz:events:chat` — Published only after AI moderation passes and MongoDB `Chat.create` succeeds (`moderationStatus: "visible"` enforced both in `chatService` and as defense-in-depth in `publishChatEvent`). Envelope: `{ eventId, originInstanceId, type: "chat", matchId, chat, publishedAt }`.
+  - `krikbuzz:events:commentary` — Published after asynchronous AI commentary generation succeeds and passes validation. Envelope: `{ eventId, originInstanceId, type: "commentary", matchId, seq, commentary, publishedAt }`.
+- **Origin-echo and duplicate prevention:**
+  - Subscriber instances share one envelope validation and deduplication pipeline: messages matching `originInstanceId`, already-seen `eventId`, or already-seen entity delivery keys (`chat:<id>`, `commentary:<matchId>:<seq>`) are dropped before invoking local `wsManager` broadcasts.
+  - `wsServer` preserves exact client event schemas (`ball`, `chat`, `commentary`), continues deduplicating balls by `client.lastSentSeq`, and replays missed balls from MongoDB in ascending `seq` order before draining live events.
+- **Single-leader simulator coordination:**
+  - In Redis mode, `simulatorService` acquires/renews an atomic Redis lease (`krikbuzz:sim:leader:<matchId>`, `SET NX PX` + Lua compare-and-pexpire/del) before each tick so only one backend instance advances the demo match.
+  - On Redis outage, Redis-configured instances pause simulator advancement rather than racing independently, and Redis publish failures never corrupt MongoDB data or sequence ordering.
+
+## AI Innings Summaries (G2)
+
+- **`server/src/models/InningsSummary.js`** persists one summary document per `(match, cycleStartSeq, innings)` enforced by a unique compound index.
+  - Status lifecycle: `pending` → `completed` (with concise `overview` and **exactly 3 distinct** `highlights`) or `failed` (with safe `failureReason`: `ai_rate_limited`, `ai_timeout`, `ai_unavailable`, `invalid_response`, or `insufficient_data`).
+- **`server/src/services/inningsSummaryService.js`** detects innings transitions via `detectCompletedInnings(prevMatch, updatedMatch)`, atomically claims generation slots in MongoDB to prevent duplicate/concurrent generation across instances, builds deterministic facts strictly from persisted `Ball` documents (explicitly noting that only `wicketsList[].playerOut` contains player names), and calls Gemini asynchronously (`setImmediate`) so simulator ticks and live WebSocket delivery are never blocked.
+- **API:** `GET /api/matches/:id/summaries` (supports optional `cycleStartSeq` and `limit`).
+- **Realtime:** WebSocket event `{ "type": "innings_summary", "summary": { ... } }`, distributed across instances via Redis channel `krikbuzz:events:innings_summary` with status-scoped deduplication (`summary:<matchId>:<cycleStartSeq>:<innings>:<status>`).
+
+## Browser Web Push Wicket Notifications (Bonus 1)
+
+- **Setup:** Generate VAPID keys with `npx web-push generate-vapid-keys` and set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` in `server/.env`. Only the public key is exposed via `GET /api/push/vapid-public-key`.
+- **Models:**
+  - `server/src/models/PushSubscription.js` — Associates browser push endpoints (`keys.p256dh`, `keys.auth`) with an authenticated `User` and `matchId`. Compound unique index `(endpoint, matchId)` prevents duplicates while allowing multiple devices per user.
+  - `server/src/models/WicketEvent.js` — TTL-backed atomic claim (`matchId`, `seq` unique index) guaranteeing one wicket never triggers duplicate notifications across backend instances.
+- **Endpoints:**
+  - `GET /api/push/vapid-public-key` — Public VAPID key and enabled flag (never exposes private key).
+  - `GET /api/matches/:id/push/status` — Authenticated check of the current user's subscription state for a match.
+  - `POST /api/matches/:id/push/subscribe` — Authenticated registration/update (returns `409` if endpoint+match belongs to another user).
+  - `DELETE /api/matches/:id/push/subscribe` — Authenticated removal strictly scoped to `req.user.id`.
+- **Cross-instance delivery:** After a wicket ball is persisted and scoreboard updated, the event is published on Redis channel `krikbuzz:events:wicket` and dispatched asynchronously via `web-push`. Expired subscriptions returning `404` or `410` are automatically removed, and provider errors never block the simulator or live feed.
+- **Frontend:** `client/public/sw.js` handles incoming push messages and opens the target match (`/#/matches/<matchId>`) on click. `WicketAlertsButton` requests notification permission only on explicit user click and handles unsupported/denied/unconfigured states cleanly.
+
+## Offline PWA Scorecard (Bonus 2)
+
+- **Installability:** `client/public/manifest.webmanifest` defines the app name, short name, standalone display mode, theme/background colors, `start_url: "/"`, and icons (`icon.svg`, `icon-192.png`, `icon-512.png`). Linked from `client/index.html`.
+- **Service worker registration:** `client/src/services/swRegistration.js` safely registers `/sw.js` on startup without requesting notification permission and catches registration failures gracefully. Existing `push` and `notificationclick` listeners are preserved unchanged.
+- **Caching strategy (bounded & versioned):**
+  - `krikbuzz-shell-v1` (max 60 entries) — Caches the essential static app shell and built Vite assets (`/assets/*`, manifest, icons). Navigation requests use network-first with cached `/index.html` fallback.
+  - `krikbuzz-scorecard-v1` (max 20 entries) — Network-first cache strictly for **public** `GET /api/matches` and `GET /api/matches/:id` responses without an `Authorization` header. Obsolete cache versions are deleted on `activate`.
+  - **Never cached:** `/api/auth/*`, `/api/push/*`, `/balls`, `/predictions`, `/chat`, `/ask`, `/leaderboard`, `/summaries`, `/simulate`, or any request carrying an `Authorization` header.
+- **Client scorecard cache:** `client/src/services/offlineCache.js` stores sanitized public match snapshots in `localStorage` (`krikbuzz_offline_scorecards_v1`, max 10 matches, FIFO eviction). Sensitive fields (tokens, emails, user objects) are stripped before writing.
+- **Offline UX & safety:**
+  - `Header` displays an accessible `Online` / `Offline` status pill (`role="status"`).
+  - When offline or unreachable, `MatchDetail` and `MatchCentre` display the cached scorecard with an `OFFLINE • CACHED` badge and `"Offline — last updated [time]"` banner (never presenting stale data as `LIVE`), or a helpful empty state if no cache exists.
+  - Predictions, fan chat, Ask the Match, and notification toggles are disabled while offline and reject submissions immediately so offline mutations never appear successful.
+- **Installation:** Open the deployed HTTPS site (or `http://localhost` in development) in Chrome/Edge/Safari and use the browser's **Install app** / **Add to Home Screen** prompt.
+- **Limitations:** Full offline ball-by-ball replay, live WebSocket streams, chat history, AI summaries, predictions, and Ask the Match require network connectivity.

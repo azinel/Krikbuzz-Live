@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext.jsx';
 
 const MAX_QUESTION_LENGTH = 300;
 
-export default function AskMatchPanel({ matchId, onOpenAuth }) {
+export default function AskMatchPanel({ matchId, isOnline = true, onOpenAuth }) {
   const { token, isAuthenticated } = useAuth();
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
@@ -16,6 +16,10 @@ export default function AskMatchPanel({ matchId, onOpenAuth }) {
     setError('');
 
     const trimmed = question.trim();
+    if (!isOnline) {
+      setError('You are offline. Reconnect to ask questions about this match.');
+      return;
+    }
     if (trimmed.length < 2) {
       setError('Please enter at least 2 characters.');
       return;
@@ -92,12 +96,18 @@ export default function AskMatchPanel({ matchId, onOpenAuth }) {
             </div>
           )}
 
+          {!isOnline && (
+            <div className="alert alert-warning" role="status">
+              Offline — Ask the Match is unavailable until you reconnect.
+            </div>
+          )}
+
           <button
             type="submit"
             className="btn btn-primary btn-block"
-            disabled={loading || question.trim().length < 2}
+            disabled={loading || !isOnline || question.trim().length < 2}
           >
-            {loading ? 'Analyzing match data…' : 'Ask'}
+            {!isOnline ? 'Unavailable offline' : loading ? 'Analyzing match data…' : 'Ask'}
           </button>
         </form>
       )}

@@ -7,6 +7,14 @@ import {
 
 export { DEFAULT_GEMINI_MODEL } from './geminiClient.js';
 export const DEFAULT_MODERATION_TIMEOUT_MS = 5000;
+export const DEFAULT_MODERATION_COOLDOWN_MS = 30_000;
+const MAX_RETRY_AFTER_MS = 120_000;
+
+let cooldownUntilMs = 0;
+
+export function resetModerationCooldown() {
+  cooldownUntilMs = 0;
+}
 
 const SYSTEM_INSTRUCTION = [
   'You are a strict but fair content moderator for a live cricket fan chat.',
@@ -39,19 +47,44 @@ function parseModerationVerdict(responseBody) {
 }
 
 export async function moderateChatMessage(text, options = {}) {
-  const data = await callGeminiRaw({
-    systemInstruction: SYSTEM_INSTRUCTION,
-    userContent: JSON.stringify({ message: text }),
-    temperature: 0,
-    maxOutputTokens: 100,
-    responseMimeType: 'application/json',
-    serviceLabel: 'Moderation service',
-    eventPrefix: 'moderation',
-    options: {
-      ...options,
-      envTimeoutMs: options.envTimeoutMs ?? process.env.MODERATION_TIMEOUT_MS,
-    },
-  });
+  const now = options.nowMs ?? Date.now();
+  if (now < cooldownUntilMs) {
+    logAiEvent('info', 'moderation_cooldown_active', {
+      remainingMs: cooldownUntilMs - now,
+    });
+    throw new AppError(503, 'Moderation service is currently unavailable');
+  }
+
+  let data;
+  try {
+    data = await callGeminiRaw({
+      systemInstruction: SYSTEM_INSTRUCTION,
+      userContent: JSON.stringify({ message: text }),
+      temperature: 0,
+      maxOutputTokens: 100,
+      responseMimeType: 'application/json',
+      serviceLabel: 'Moderation service',
+      eventPrefix: 'moderation',
+      options: {
+        ...options,
+        envTimeoutMs: options.envTimeoutMs ?? process.env.MODERATION_TIMEOUT_MS,
+      },
+    });
+  } catch (error) {
+    if (error?.providerHttpStatus === 429) {
+      const baseCooldown =
+        options.cooldownMs ?? DEFAULT_MODERATION_COOLDOWN_MS;
+      const cooldownMs = Math.min(
+        MAX_RETRY_AFTER_MS,
+        Math.max(baseCooldown, error.retryAfterMs || 0)
+      );
+      cooldownUntilMs = (options.nowMs ?? Date.now()) + cooldownMs;
+      logAiEvent('info', 'moderation_rate_limit_cooldown', {
+        cooldownMs,
+      });
+    }
+    throw error;
+  }
 
   const verdict = parseModerationVerdict(data);
   if (!verdict) {

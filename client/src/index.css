@@ -1328,6 +1328,196 @@ textarea {
   }
 }
 
+/* Online / Offline PWA indicators */
+.network-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.25rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-muted);
+}
+
+.network-pill.online {
+  border-color: rgba(16, 185, 129, 0.35);
+  color: var(--emerald);
+}
+
+.network-pill.offline {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+
+.network-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.offline-scorecard-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: var(--gold-soft);
+  color: #fde68a;
+  font-size: 0.85rem;
+}
+
+.offline-scorecard-banner span {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.status-offline-cached {
+  background: var(--gold-soft);
+  color: var(--gold);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+/* Wicket Push Alerts */
+.alerts-bar {
+  margin-bottom: 1rem;
+}
+
+.wicket-alerts-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.alerts-active {
+  border-color: rgba(16, 185, 129, 0.45);
+  color: var(--emerald);
+}
+
+.alerts-notice {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.alerts-notice.tone-live {
+  color: var(--emerald);
+}
+
+.alerts-notice.tone-warn {
+  color: var(--gold);
+}
+
+.alerts-notice.tone-error {
+  color: #fca5a5;
+}
+
+/* Innings Summaries */
+.innings-summary-section {
+  margin-bottom: 1rem;
+}
+
+.summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.summary-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.9rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.summary-completed {
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.summary-failed {
+  border-color: rgba(239, 68, 68, 0.32);
+}
+
+.summary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.summary-title-group {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.summary-innings-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--emerald);
+  background: var(--emerald-soft);
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+}
+
+.summary-score {
+  font-size: 0.95rem;
+}
+
+.summary-state {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
+
+.summary-state.summary-failed {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  color: #fca5a5;
+}
+
+.summary-state.summary-failed p {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+.summary-overview {
+  margin: 0 0 0.6rem;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.summary-highlights {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.88rem;
+  color: var(--text);
+}
+
+.summary-highlights li::marker {
+  color: var(--emerald);
+  font-weight: 700;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pulse-dot,
   .spinner-xs,

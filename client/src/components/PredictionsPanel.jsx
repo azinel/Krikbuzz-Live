@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext.jsx';
 
 const BUCKETS = ['0-5', '6-10', '11+'];
 
-export default function PredictionsPanel({ match, refreshKey, onOpenAuth }) {
+export default function PredictionsPanel({ match, isOnline = true, refreshKey, onOpenAuth }) {
   const { token, isAuthenticated } = useAuth();
   const maxInnings = match.format === 'TEST' ? 4 : 2;
   const totalOvers = match.totalOvers || 20;
@@ -53,6 +53,10 @@ export default function PredictionsPanel({ match, refreshKey, onOpenAuth }) {
     e.preventDefault();
     setSubmitError('');
     setSubmitSuccess('');
+    if (!isOnline) {
+      setSubmitError('You are offline. Reconnect to submit predictions.');
+      return;
+    }
     setSubmitting(true);
 
     try {
@@ -164,12 +168,18 @@ export default function PredictionsPanel({ match, refreshKey, onOpenAuth }) {
               </div>
             )}
 
+            {!isOnline && (
+              <div className="alert alert-warning" role="status">
+                Offline — predictions are disabled until you reconnect.
+              </div>
+            )}
+
             <button
               type="submit"
               className="btn btn-primary btn-block"
-              disabled={submitting}
+              disabled={submitting || !isOnline}
             >
-              {submitting ? 'Submitting…' : 'Lock prediction'}
+              {!isOnline ? 'Unavailable offline' : submitting ? 'Submitting…' : 'Lock prediction'}
             </button>
           </form>
         )}
