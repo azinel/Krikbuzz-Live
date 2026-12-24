@@ -1,19 +1,157 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
+import {
+  DEFAULT_MAX_QUESTION_LENGTH,
+  createSpeechRecognitionSession,
+  isSpeechRecognitionSupported,
+  isSpeechSynthesisSupported,
+  speakText,
+  stopSpeaking,
+} from '../services/voiceService.js';
 
-const MAX_QUESTION_LENGTH = 300;
+const MAX_QUESTION_LENGTH = DEFAULT_MAX_QUESTION_LENGTH;
 
 export default function AskMatchPanel({ matchId, isOnline = true, onOpenAuth }) {
   const { token, isAuthenticated } = useAuth();
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [voiceNotice, setVoiceNotice] = useState('');
+  const [isListening, setIsListening] = useState(false);
+  const [speakingId, setSpeakingId] = useState(null);
   const [history, setHistory] = useState([]);
+
+  const [recognitionSupported] = useState(() => isSpeechRecognitionSupported());
+  const [synthesisSupported] = useState(() => isSpeechSynthesisSupported());
+  const recognitionRef = useRef(null);
+
+  const stopRecognition = useCallback(() => {
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+    }
+    setIsListening(false);
+  }, []);
+
+  const cancelSpeech = useCallback(() => {
+    stopSpeaking();
+    setSpeakingId(null);
+  }, []);
+
+  // Stop voice recording and speech playback cleanly on unmount.
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+        recognitionRef.current = null;
+      }
+      stopSpeaking();
+    };
+  }, []);
+
+  // Stop listening immediately if the browser goes offline.
+  useEffect(() => {
+    if (!isOnline && isListening) {
+      stopRecognition();
+      setVoiceNotice('Voice input stopped because you went offline.');
+    }
+  }, [isOnline, isListening, stopRecognition]);
+
+  const handleToggleVoiceInput = () => {
+    setError('');
+    setVoiceNotice('');
+
+    if (!isOnline) {
+      setVoiceNotice('Voice input is unavailable while offline.');
+      return;
+    }
+    if (!recognitionSupported) {
+      setVoiceNotice(
+        'Voice input is not supported in this browser. Please type your question.'
+      );
+      return;
+    }
+
+    if (isListening) {
+      stopRecognition();
+      return;
+    }
+
+    const session = createSpeechRecognitionSession({
+      maxLength: MAX_QUESTION_LENGTH,
+      onResult: (transcript) => {
+        setQuestion(transcript);
+      },
+      onError: (_code, message) => {
+        recognitionRef.current = null;
+        setIsListening(false);
+        if (message) {
+          setVoiceNotice(message);
+        }
+      },
+      onEnd: () => {
+        recognitionRef.current = null;
+        setIsListening(false);
+      },
+    });
+
+    if (!session) {
+      setVoiceNotice(
+        'Voice input is not supported in this browser. Please type your question.'
+      );
+      return;
+    }
+
+    try {
+      recognitionRef.current = session;
+      setIsListening(true);
+      session.start();
+    } catch {
+      recognitionRef.current = null;
+      setIsListening(false);
+      setVoiceNotice('Could not start voice recognition. Please try again.');
+    }
+  };
+
+  const handleToggleSpeak = (item) => {
+    if (!synthesisSupported) {
+      setVoiceNotice('Voice playback is not supported in this browser.');
+      return;
+    }
+
+    if (speakingId === item.id) {
+      cancelSpeech();
+      return;
+    }
+
+    setVoiceNotice('');
+    const result = speakText({
+      text: item.answer,
+      onStart: () => setSpeakingId(item.id),
+      onEnd: () => setSpeakingId((cur) => (cur === item.id ? null : cur)),
+      onError: () => {
+        setSpeakingId((cur) => (cur === item.id ? null : cur));
+        setVoiceNotice('Unable to play the AI answer aloud.');
+      },
+    });
+
+    if (!result.started) {
+      setSpeakingId(null);
+      setVoiceNotice('Voice playback is not available right now.');
+    } else {
+      setSpeakingId(item.id);
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setVoiceNotice('');
+
+    if (isListening) {
+      stopRecognition();
+    }
 
     const trimmed = question.trim();
     if (!isOnline) {
@@ -75,20 +213,51 @@ export default function AskMatchPanel({ matchId, isOnline = true, onOpenAuth }) 
       ) : (
         <form className="compact-form" onSubmit={handleSubmit}>
           <div className="field">
-            <label htmlFor="ask-input">Your question</label>
+            <div className="ask-label-row">
+              <label htmlFor="ask-input">Your question</label>
+              <button
+                type="button"
+                className={`btn btn-ghost btn-xs voice-btn ${isListening ? 'recording' : ''}`}
+                onClick={handleToggleVoiceInput}
+                disabled={loading || !isOnline || !recognitionSupported}
+                aria-pressed={isListening}
+                aria-label={isListening ? 'Stop voice recording' : 'Start voice input'}
+              >
+                {isListening ? 'Stop listening' : 'Speak question'}
+              </button>
+            </div>
             <textarea
               id="ask-input"
               rows={2}
               maxLength={MAX_QUESTION_LENGTH}
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
-              placeholder="e.g. What is the score and how many extras have been bowled?"
-              disabled={loading}
+              placeholder={
+                isListening
+                  ? 'Listening… speak your question now'
+                  : 'e.g. What is the score and how many extras have been bowled?'
+              }
+              disabled={loading || !isOnline}
             />
-            <span className="muted small align-right">
-              {question.trim().length}/{MAX_QUESTION_LENGTH}
-            </span>
+            <div className="ask-meta-row">
+              <span className="muted small" role="status" aria-live="polite">
+                {isListening
+                  ? 'Recording… review transcription before submitting.'
+                  : !recognitionSupported
+                    ? 'Voice input unsupported in this browser.'
+                    : 'Use mic to transcribe, then edit or submit.'}
+              </span>
+              <span className="muted small">
+                {question.trim().length}/{MAX_QUESTION_LENGTH}
+              </span>
+            </div>
           </div>
+
+          {voiceNotice && (
+            <div className="alert alert-warning" role="status">
+              {voiceNotice}
+            </div>
+          )}
 
           {error && (
             <div className="alert alert-warning" role="alert">
@@ -98,7 +267,7 @@ export default function AskMatchPanel({ matchId, isOnline = true, onOpenAuth }) 
 
           {!isOnline && (
             <div className="alert alert-warning" role="status">
-              Offline — Ask the Match is unavailable until you reconnect.
+              Offline — Ask the Match and voice input are unavailable until you reconnect.
             </div>
           )}
 
@@ -114,12 +283,32 @@ export default function AskMatchPanel({ matchId, isOnline = true, onOpenAuth }) 
 
       {history.length > 0 && (
         <div className="qa-list">
-          {history.map((item) => (
-            <article key={item.id} className="qa-card">
-              <p className="qa-q">{item.question}</p>
-              <p className="qa-a">{item.answer}</p>
-            </article>
-          ))}
+          {!synthesisSupported && (
+            <p className="muted small" role="status">
+              Voice playback is not supported in this browser.
+            </p>
+          )}
+          {history.map((item) => {
+            const isSpeaking = speakingId === item.id;
+            return (
+              <article key={item.id} className="qa-card">
+                <div className="qa-header">
+                  <p className="qa-q">{item.question}</p>
+                  <button
+                    type="button"
+                    className={`btn btn-ghost btn-xs voice-btn ${isSpeaking ? 'speaking' : ''}`}
+                    onClick={() => handleToggleSpeak(item)}
+                    disabled={!synthesisSupported}
+                    aria-pressed={isSpeaking}
+                    aria-label={isSpeaking ? 'Stop reading answer' : 'Read answer aloud'}
+                  >
+                    {isSpeaking ? 'Stop' : 'Listen'}
+                  </button>
+                </div>
+                <p className="qa-a">{item.answer}</p>
+              </article>
+            );
+          })}
         </div>
       )}
     </section>

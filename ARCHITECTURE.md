@@ -134,3 +134,10 @@ db.predictions.dropIndex("match_1_innings_1_over_1_status_1");
   - Predictions, fan chat, Ask the Match, and notification toggles are disabled while offline and reject submissions immediately so offline mutations never appear successful.
 - **Installation:** Open the deployed HTTPS site (or `http://localhost` in development) in Chrome/Edge/Safari and use the browser's **Install app** / **Add to Home Screen** prompt.
 - **Limitations:** Full offline ball-by-ball replay, live WebSocket streams, chat history, AI summaries, predictions, and Ask the Match require network connectivity.
+
+## Voice Ask the Match (Bonus 3)
+
+- **`client/src/services/voiceService.js`** wraps browser Web Speech APIs (`SpeechRecognition` / `webkitSpeechRecognition` and `SpeechSynthesis`) with zero new backend endpoints and no raw audio sent to Gemini.
+- **Voice input (`AskMatchPanel`):** Starts only after an explicit click on **Speak question**, populates the existing editable question textarea so users can review/edit before submitting, handles permission denial / unsupported browsers / no-speech / errors clearly, and aborts recognition on unmount or going offline.
+- **Voice output:** Provides explicit **Listen** / **Stop** controls per AI answer via `SpeechSynthesis` (no autoplay), cancels prior speech before starting a new answer, and cancels speech cleanly on unmount.
+- **Limitations:** Browser `SpeechRecognition` support varies (best supported in Chrome/Edge over HTTPS or `localhost`; limited/unavailable in some Firefox and mobile browsers). Voice input and Ask the Match API submission are disabled while offline.

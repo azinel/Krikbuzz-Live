@@ -1328,6 +1328,39 @@ textarea {
   }
 }
 
+/* Voice Ask the Match */
+.ask-label-row,
+.ask-meta-row,
+.qa-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.qa-header .qa-q {
+  margin: 0;
+  flex: 1;
+}
+
+.voice-btn {
+  border-color: var(--border-strong);
+  white-space: nowrap;
+}
+
+.voice-btn.recording {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: var(--red-soft);
+  color: #fca5a5;
+}
+
+.voice-btn.speaking {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: var(--emerald-soft);
+  color: var(--emerald);
+}
+
 /* Online / Offline PWA indicators */
 .network-pill {
   display: inline-flex;
