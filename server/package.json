@@ -13,7 +13,7 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.10.1",
+    "mongoose": "^9.13.6",
     "redis": "^6.4.0",
     "web-push": "^4.0.0",
     "ws": "^8.18.0"

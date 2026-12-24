@@ -293,7 +293,7 @@ export async function ensureDemoMatch(options = {}) {
     const match = await Match.findOneAndUpdate(
       { matchId: DEMO_MATCH_ID },
       { $setOnInsert: seed },
-      { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true }
     );
     return match;
   } catch (error) {
@@ -325,7 +325,7 @@ async function reconcileMatchState(match) {
     const updated = await Match.findOneAndUpdate(
       { _id: match._id, 'scoreboard.lastSeq': current.scoreboard.lastSeq || 0 },
       { $set: patch },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
 
     if (!updated) {
@@ -385,7 +385,7 @@ export async function runSimulationStep(rawMatchId, options = {}) {
           'scoreboard.result': '',
         },
       },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     logEvent('info', 'simulator_innings_started', {
       matchId: match.matchId,
@@ -424,7 +424,7 @@ export async function runSimulationStep(rawMatchId, options = {}) {
           'scoreboard.result': '',
         },
       },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     logEvent('info', 'simulator_cycle_restarted', {
       matchId: match.matchId,
@@ -469,7 +469,7 @@ export async function runSimulationStep(rawMatchId, options = {}) {
   const updatedMatch = await Match.findOneAndUpdate(
     { _id: match._id, 'scoreboard.lastSeq': prevLastSeq },
     { $set: patch },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
 
   if (!updatedMatch) {

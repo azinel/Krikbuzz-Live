@@ -317,7 +317,7 @@ export async function settleOverPredictions(match, innings, over) {
     const updated = await Prediction.findOneAndUpdate(
       { _id: pred._id, cycleStartSeq, status: 'pending' },
       { $set: { status, points } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (updated) {
       settledCount += 1;

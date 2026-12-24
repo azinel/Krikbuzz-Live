@@ -385,7 +385,7 @@ async function claimSummarySlot(matchDoc, innings, cycleStartSeq, options = {}) 
         ...snapshot,
       },
     },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
 
   if (reclaimed) {
@@ -440,7 +440,7 @@ export async function generateInningsSummary(matchSnapshot, innings, options = {
           failureReason: 'insufficient_data',
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     const payload = formatInningsSummary(failedDoc || summaryDoc);
     notifySummaryUpdated(matchId, payload);
@@ -476,7 +476,7 @@ export async function generateInningsSummary(matchSnapshot, innings, options = {
           failureReason,
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     const payload = formatInningsSummary(failedDoc || summaryDoc);
     notifySummaryUpdated(matchId, payload);
@@ -500,7 +500,7 @@ export async function generateInningsSummary(matchSnapshot, innings, options = {
           failureReason: 'invalid_response',
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     const payload = formatInningsSummary(failedDoc || summaryDoc);
     notifySummaryUpdated(matchId, payload);
@@ -525,7 +525,7 @@ export async function generateInningsSummary(matchSnapshot, innings, options = {
         generatedAt: new Date(),
       },
     },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
 
   if (!completedDoc) {
