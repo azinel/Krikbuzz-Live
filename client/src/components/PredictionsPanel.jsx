@@ -93,7 +93,7 @@ function PredictionsPanel({ match, isOnline = true, refreshKey, onOpenAuth }) {
   };
 
   return (
-    <div className="stack-md">
+    <div id="match-predictions-section" className="stack-md match-anchor-section">
       <div className="panel-card">
         <div className="panel-header">
           <h2>Over prediction</h2>

@@ -17,7 +17,11 @@ function InningsSummaryPanel({
     currentCycleSummaries.length > 0 ? currentCycleSummaries : summaries.slice(0, 2);
 
   return (
-    <section className="panel-card innings-summary-section" aria-labelledby="innings-summary-heading">
+    <section
+      id="match-summary-section"
+      className="panel-card innings-summary-section match-anchor-section"
+      aria-labelledby="innings-summary-heading"
+    >
       <div className="panel-header">
         <h2 id="innings-summary-heading">AI Innings Summaries</h2>
         <span className="ai-chip">Match-data grounded</span>

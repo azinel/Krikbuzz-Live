@@ -69,7 +69,11 @@ function ChatPanel({ matchId, messages, isOnline = true, onOpenAuth }) {
   };
 
   return (
-    <section className="panel-card chat-panel" aria-labelledby="chat-heading">
+    <section
+      id="match-chat-section"
+      className="panel-card chat-panel match-anchor-section"
+      aria-labelledby="chat-heading"
+    >
       <div className="panel-header">
         <h2 id="chat-heading">Fan chat</h2>
         <span className="muted small">AI moderated</span>

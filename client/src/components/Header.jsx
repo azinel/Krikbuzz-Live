@@ -1,10 +1,33 @@
+import { useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 
 export default function Header({ onNavigateHome, onOpenAuth, showBack, isOnline = true }) {
   const { user, isAuthenticated, logout } = useAuth();
+  const headerRef = useRef(null);
+
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el || typeof document === 'undefined') return undefined;
+
+    const updateHeight = () => {
+      document.documentElement.style.setProperty(
+        '--topbar-height',
+        `${Math.ceil(el.getBoundingClientRect().height)}px`
+      );
+    };
+
+    updateHeight();
+    if (typeof ResizeObserver === 'function') {
+      const observer = new ResizeObserver(updateHeight);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', updateHeight);
+    return () => window.removeEventListener('resize', updateHeight);
+  }, []);
 
   return (
-    <header className="topbar">
+    <header ref={headerRef} className="topbar">
       <div className="topbar-inner">
         <div className="topbar-left">
           <button

@@ -37,6 +37,37 @@ const TABS = [
   { id: 'ask', label: 'Ask AI' },
 ];
 
+const MOBILE_QUICK_NAV_ITEMS = [
+  { id: 'chat', label: 'Chat', sectionId: 'match-chat-section' },
+  { id: 'predict', label: 'Predictions', sectionId: 'match-predictions-section' },
+  { id: 'ask', label: 'Ask AI', sectionId: 'match-ask-section' },
+];
+
+function QuickNavIcon({ id }) {
+  if (id === 'chat') {
+    return (
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+      </svg>
+    );
+  }
+  if (id === 'predict') {
+    return (
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" />
+        <circle cx="12" cy="12" r="5" />
+        <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+      <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
+    </svg>
+  );
+}
+
 const CACHE_WRITE_THROTTLE_MS = 5000;
 
 export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAuth }) {
@@ -459,6 +490,24 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
     onOpenAuth('login');
   }, [logout, onOpenAuth]);
 
+  const handleQuickNavClick = useCallback((tabId, sectionId) => {
+    setActiveTab(tabId);
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    window.requestAnimationFrame(() => {
+      const target =
+        document.getElementById(sectionId) ||
+        document.getElementById('match-interactions');
+      if (!target) return;
+      const prefersReducedMotion =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    });
+  }, []);
+
   const { status: wsStatus, reconnectAttempt } = useMatchSocket({
     matchId,
     token,
@@ -527,6 +576,27 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
         cachedAt={cachedAt}
       />
 
+      <nav className="mobile-quick-nav" aria-label="Quick match navigation">
+        {MOBILE_QUICK_NAV_ITEMS.map((item) => {
+          const isActive = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={`quick-nav-btn ${isActive ? 'active' : ''}`}
+              aria-current={isActive ? 'true' : undefined}
+              onClick={() => handleQuickNavClick(item.id, item.sectionId)}
+            >
+              <QuickNavIcon id={item.id} />
+              <span>{item.label}</span>
+              {item.id === 'chat' && chats.length > 0 && (
+                <span className="tab-count">{chats.length}</span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
       <div className="alerts-bar">
         <WicketAlertsButton
           matchId={match.matchId}
@@ -557,7 +627,11 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
           />
         </div>
 
-        <aside className="detail-secondary" aria-label="Match interactions">
+        <aside
+          id="match-interactions"
+          className="detail-secondary match-anchor-section"
+          aria-label="Match interactions"
+        >
           <div className="side-tabs" role="tablist" aria-label="Interaction panels">
             {TABS.map((tab) => (
               <button

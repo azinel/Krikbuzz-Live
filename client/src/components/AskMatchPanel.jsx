@@ -193,7 +193,11 @@ function AskMatchPanel({ matchId, isOnline = true, onOpenAuth }) {
   };
 
   return (
-    <section className="panel-card" aria-labelledby="ask-heading">
+    <section
+      id="match-ask-section"
+      className="panel-card match-anchor-section"
+      aria-labelledby="ask-heading"
+    >
       <div className="panel-header">
         <h2 id="ask-heading">Ask the Match</h2>
         <span className="ai-chip">Grounded AI</span>
@@ -221,13 +225,49 @@ function AskMatchPanel({ matchId, isOnline = true, onOpenAuth }) {
               <label htmlFor="ask-input">Your question</label>
               <button
                 type="button"
-                className={`btn btn-ghost btn-xs voice-btn ${isListening ? 'recording' : ''}`}
+                className={`btn btn-ghost voice-btn voice-icon-btn ${isListening ? 'recording' : ''}`}
                 onClick={handleToggleVoiceInput}
                 disabled={loading || !isOnline || !recognitionSupported}
                 aria-pressed={isListening}
-                aria-label={isListening ? 'Stop voice recording' : 'Start voice input'}
+                aria-label={isListening ? 'Stop voice recording' : 'Speak question'}
+                title={
+                  isListening
+                    ? 'Stop voice recording'
+                    : !recognitionSupported
+                      ? 'Voice input unsupported in this browser'
+                      : !isOnline
+                        ? 'Voice input unavailable offline'
+                        : 'Speak question'
+                }
               >
-                {isListening ? 'Stop listening' : 'Speak question'}
+                {isListening ? (
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="18"
+                    height="18"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <rect x="6" y="6" width="12" height="12" rx="2.5" />
+                  </svg>
+                ) : (
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="18"
+                    height="18"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="9" y="2.5" width="6" height="11" rx="3" />
+                    <path d="M5.5 10.5a6.5 6.5 0 0 0 13 0" />
+                    <path d="M12 17v4.5" />
+                    <path d="M8.5 21.5h7" />
+                  </svg>
+                )}
               </button>
             </div>
             <textarea

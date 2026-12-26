@@ -46,7 +46,11 @@ function BallFeed({
   };
 
   return (
-    <section className="panel-card" aria-labelledby="feed-heading">
+    <section
+      id="match-feed-section"
+      className="panel-card match-anchor-section"
+      aria-labelledby="feed-heading"
+    >
       <div className="panel-header">
         <h2 id="feed-heading">Ball-by-ball feed</h2>
         <span className="muted small">
