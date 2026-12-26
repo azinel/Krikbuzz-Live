@@ -583,14 +583,16 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
             <button
               key={item.id}
               type="button"
-              className={`quick-nav-btn ${isActive ? 'active' : ''}`}
+              className={`quick-nav-btn quick-nav-${item.id} ${isActive ? 'active' : ''}`}
               aria-current={isActive ? 'true' : undefined}
               onClick={() => handleQuickNavClick(item.id, item.sectionId)}
             >
               <QuickNavIcon id={item.id} />
               <span>{item.label}</span>
               {item.id === 'chat' && chats.length > 0 && (
-                <span className="tab-count">{chats.length}</span>
+                <span className="quick-nav-badge" aria-label={`${chats.length} messages`}>
+                  {chats.length > 99 ? '99+' : chats.length}
+                </span>
               )}
             </button>
           );
@@ -641,12 +643,13 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
                 id={`tab-${tab.id}`}
                 aria-selected={activeTab === tab.id}
                 aria-controls={`panel-${tab.id}`}
-                className={`side-tab ${activeTab === tab.id ? 'active' : ''}`}
+                className={`side-tab side-tab-${tab.id} ${activeTab === tab.id ? 'active' : ''}`}
                 onClick={() => setActiveTab(tab.id)}
               >
-                {tab.label}
+                <QuickNavIcon id={tab.id} />
+                <span>{tab.label}</span>
                 {tab.id === 'chat' && chats.length > 0 && (
-                  <span className="tab-count">{chats.length}</span>
+                  <span className="tab-count">{chats.length > 99 ? '99+' : chats.length}</span>
                 )}
               </button>
             ))}

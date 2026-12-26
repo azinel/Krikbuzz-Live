@@ -84,8 +84,13 @@ function BallFeed({
               const aiCommentary = commentaryMap[ball.seq];
               const isPending = !aiCommentary && pendingCommentarySeqs.has(ball.seq);
 
+              const eventClass =
+                badge.variant === 'wicket' || badge.variant === 'six' || badge.variant === 'four'
+                  ? ` feed-item-${badge.variant}`
+                  : '';
+
               return (
-                <li key={ball.seq} className="feed-item">
+                <li key={ball.seq} className={`feed-item${eventClass}`}>
                   <div className={`ball-badge lg badge-${badge.variant}`}>
                     {badge.label}
                   </div>

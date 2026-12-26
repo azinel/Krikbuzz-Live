@@ -66,8 +66,17 @@ test('CSS configures sticky quick-access nav, scroll-margin-top, mobile order, a
 
   // Dynamic header height prevents overlap even when header wraps on narrow screens.
   assert.match(headerSrc, /--topbar-height/);
+  assert.match(css, /--bg:\s*#080f1c;/i);
+  assert.match(css, /--bg-card:\s*#111d30;/i);
+  assert.match(css, /--bg-soft:\s*#1c2b42;/i);
+  assert.match(css, /--emerald:\s*#10b981;/i);
+  assert.match(css, /--text:\s*#f8fafc;/i);
+  assert.match(css, /--text-muted:\s*#94a3b8;/i);
   assert.match(css, /\.mobile-quick-nav\s*\{[\s\S]*?position:\s*sticky;[\s\S]*?top:\s*var\(--topbar-height/);
-  assert.match(css, /\.mobile-quick-nav\s*\{[\s\S]*?overflow-x:\s*auto;/);
+  assert.match(css, /\.mobile-quick-nav\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*0\.95fr\)\s+minmax\(0,\s*1\.25fr\)\s+minmax\(0,\s*0\.95fr\);/);
+  assert.match(css, /\.quick-nav-chat\.active/);
+  assert.match(css, /\.quick-nav-predict\.active/);
+  assert.match(css, /\.quick-nav-ask\.active/);
   assert.match(css, /\.match-anchor-section\s*\{[\s\S]*?scroll-margin-top:\s*calc\(var\(--topbar-height/);
   assert.match(css, /\.detail-secondary\s*\{\s*order:\s*1;\s*\}/);
   assert.match(css, /\.detail-primary\s*\{\s*order:\s*2;\s*\}/);
@@ -79,5 +88,5 @@ test('CSS configures sticky quick-access nav, scroll-margin-top, mobile order, a
   assert.match(css, /@media \(max-width:\s*399px\)\s*\{[\s\S]*?\.quick-nav-btn\s*\{[\s\S]*?min-height:\s*40px;/);
   assert.match(css, /@media \(min-width:\s*960px\)\s*\{[\s\S]*?\.mobile-quick-nav\s*\{\s*display:\s*none;\s*\}/);
   assert.match(css, /@media \(min-width:\s*960px\)\s*\{[\s\S]*?\.detail-primary\s*\{\s*order:\s*1;\s*\}[\s\S]*?\.detail-secondary\s*\{\s*order:\s*2;\s*\}/);
-  assert.match(css, /\.voice-icon-btn\s*\{[\s\S]*?min-width:\s*36px;[\s\S]*?min-height:\s*36px;/);
+  assert.match(css, /\.voice-icon-btn\s*\{[\s\S]*?min-width:\s*3[68]px;[\s\S]*?min-height:\s*3[68]px;/);
 });
