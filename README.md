@@ -183,6 +183,47 @@ Sourced from [`.env.example`](./.env.example):
 | `VITE_API_URL` | Optional | `http://localhost:5000` | Base URL for backend REST calls |
 | `VITE_WS_URL` | Optional | `ws://localhost:5000` | Base URL for WebSocket connections (`/ws`) |
 
+## AI Usage (Google Gemini)
+
+All AI features call the Google Gemini REST API (`v1beta/models/:model:generateContent`, default `gemini-2.5-flash`) exclusively from the backend using `GEMINI_API_KEY` (never exposed to clients). Logs redact API keys and cap provider error messages.
+
+| Feature | Data Sent to Gemini | Data Excluded | Failure / Outage Handling |
+| --- | --- | --- | --- |
+| **Ball-by-ball commentary** (`commentaryService.js`) | Persisted match snapshot (teams, score, overs, target/result) and the single persisted `Ball` JSON (runs, extras, wicket kind, `playerOut` if present) | User emails, tokens, chat history, unpersisted state | Asynchronous via `setImmediate` (never blocks live ball delivery). Retries retryable errors (`408`, `429`, `>= 500`, timeout, malformed JSON) up to `3` attempts with exponential backoff (`2s`–`30s`, honoring `Retry-After`). State is in-memory per instance; exhausted or restart-interrupted deliveries omit commentary rather than fabricating text. |
+| **Ask the Match** (`askMatchService.js`) | Match metadata/scoreboard, current-cycle summary aggregate, last `24` persisted balls, and the user's question (`2`–`300` chars) | User emails, passwords, chat messages, balls older than the 24-ball window | Grounding prompt refuses unsupported questions and treats input as untrusted data. Missing key, timeout, malformed JSON, or upstream errors return HTTP `503` — never a fabricated answer. |
+| **Chat moderation** (`moderationService.js`) | Single submitted chat message (`1`–`500` chars) as untrusted JSON data | User email, role, JWT, match history | **Fail-closed:** policy violations or Gemini `SAFETY` blocks return HTTP `422` and are never persisted or broadcast. Timeouts (`MODERATION_TIMEOUT_MS`, default `5000 ms`), malformed JSON, or errors return HTTP `503`. HTTP `429` activates a global per-instance cooldown (`30s`, or `Retry-After` capped at `120s`) returning `503` immediately. |
+| **Innings summaries** (`inningsSummaryService.js`) | Persisted innings scoreboard snapshot, totals, key moments (up to `20`), and `wicketsList[].playerOut` | User data, chat messages, unpersisted events | Atomic MongoDB claim (`status: 'pending'`, stale reclaim `60s`), `10_000 ms` timeout (`GEMINI_SUMMARY_TIMEOUT_MS`). Requires an overview plus **exactly `3` distinct highlights**; failures persist `status: 'failed'` with a safe `failureReason` (`ai_rate_limited`, `ai_timeout`, `insufficient_data`, `invalid_response`) and never fabricate a fallback summary. |
+
+## Feature Status
+
+Statuses reflect the actual repository code and verified checks as of this audit:
+
+| Feature | Status | Verification Notes |
+| --- | --- | --- |
+| Authentication & role enforcement (`fan` / `admin`) | Implemented / Partially verified | `authService.js`, `auth.js` (`authenticate`, `requireAdmin`), signup always assigns `fan`. No dedicated auth test file is committed in `server/tests/`. |
+| Live scoreboard & ball-by-ball feed | Implemented / Tested | Covered by `client/tests/matchState.test.js` and `client/tests/mobileUx.test.js`; `vite build` succeeds. |
+| Demo simulator (`2.5s` cadence, no over break, infinite loop) | Implemented / Tested | Covered by `server/tests/simulatorTiming.test.js` (`7/7` passed). Observed live on Render (after `fb8250b` deploy) recording `seq 24708–24712` at `+2710 ms`, `+2500 ms`, `+2501 ms`, and `+2500 ms` intervals (no production SLA guaranteed during DB/Redis stalls). |
+| REST cross-cycle ball replay (`GET /api/matches/:id/balls?since=N`) | Implemented / Tested | Default `cycleOnly=false` covered by `server/tests/performancePagination.test.js` and `client/tests/matchState.test.js`. Observed live on Render (after `fb8250b` deploy): `GET /api/matches/demo/balls?since=1&limit=2` returned `first_seq=2` with `cycleStartSeq=24707` and `hasMore=true`. |
+| WebSocket live delivery & chunked cross-cycle replay | Implemented / Tested | Covered by `server/tests/m3M6a.test.js` and `server/tests/performancePagination.test.js` (>200 balls across cycles). |
+| Over predictions & leaderboard | Implemented / Partially verified | Cycle-scoped unique index, locking, scoring (`10`/`3`/`0`), voiding, and deterministic ranking implemented in `predictionService.js`. No permanent server test file committed in `server/tests/`. |
+| Real-time fan chat, rate limit (`5`/`10s`) & AI moderation | Implemented / Partially verified | Sliding-window limiter (`rateLimit.js`) + fail-closed `moderationService.js` + `chatService.js`. No permanent server test file committed in `server/tests/`. |
+| Per-delivery AI commentary (async, bounded retries) | Implemented / Tested | Covered by `server/tests/m3M6a.test.js` and `server/tests/performancePagination.test.js`. Retry state is in-memory only. |
+| Ask the Match (grounded Q&A) | Implemented / Partially verified | Grounded service implemented in `askMatchService.js`; no permanent server test file committed. |
+| AI innings summaries (3 highlights) | Implemented / Partially verified | Atomic MongoDB claim and validator implemented in `inningsSummaryService.js`; client merge/error helpers covered in `matchState.test.js`. Live Gemini generation not re-verified in this audit. |
+| Redis pub/sub & simulator leader lease | Implemented / Partially verified | `config/redis.js` implements 5 channels and leader lease; coordinator contract tested via mock in `simulatorTiming.test.js`. Live multi-instance Redis deployment not verified here. |
+| Wicket Web Push notifications (VAPID) | Implemented / Tested | Client permission/subscription logic covered by `client/tests/pushNotifications.test.js`. End-to-end push requires configured VAPID keys and HTTPS browser consent. |
+| Offline PWA scorecard | Implemented / Tested | Manifest, caching boundaries, stale labels, and offline guards covered by `client/tests/offlinePwa.test.js`. |
+| Voice input & speech playback | Implemented / Tested | Covered by `client/tests/voiceAsk.test.js`; actual speech recognition/synthesis depends on browser/OS support. |
+| Incognito end-to-end live browser check | Not verified | Requires manual verification in an incognito browser session against the deployed URLs. |
+
+## Test Account & Login Instructions
+
+No hardcoded or pre-seeded public test account credentials exist in this repository. To test authenticated features locally or on the deployed app:
+
+1. Open the app (or call `POST /api/auth/signup`) and register a new account with a `name`, `email`, and `password` (`8`–`72` chars). Public signup always assigns role `fan`.
+2. Log in via the UI or `POST /api/auth/login` to receive a JWT token (`{ token, user }`).
+3. To test the admin-only `POST /api/matches/:id/simulate` endpoint, update a user document's `role` field to `"admin"` directly in MongoDB. Never commit credentials or tokens.
+
 ## API Endpoint Summary
 
 | Method | Path | Auth | Description |
@@ -236,8 +277,10 @@ npm run build
 
 Test suites in the repository:
 
-- **Server (`server/tests/`):** `m3M6a.test.js`, `performancePagination.test.js`, `simulatorTiming.test.js`
+- **Server (`server/tests/`):** `m3M6a.test.js`, `performancePagination.test.js`, `simulatorTiming.test.js`, `wsLoadReconnect.test.js`
 - **Client (`client/tests/`):** `matchState.test.js`, `mobileUx.test.js`, `offlinePwa.test.js`, `pushNotifications.test.js`, `voiceAsk.test.js`
+
+`server/tests/wsLoadReconnect.test.js` runs an isolated **local loopback** test (`127.0.0.1` + disposable local MongoDB, no Redis): `50` simultaneous authenticated clients, `20` sequential persisted balls, `15` mid-stream disconnects reconnected from `lastSeq`, `1,000` verified deliveries, and `0` gaps/duplicates (latest measured loopback broadcast-to-receipt latency across `910` samples: `min 1.608 ms`, `p50 2.912 ms`, `p95 5.088 ms`, `p99 6.682 ms`, `max 7.023 ms` — local loopback only, not production network latency).
 
 ## Deployment Overview
 

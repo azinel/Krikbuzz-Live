@@ -412,12 +412,63 @@ flowchart TD
 
 ---
 
-## 15. Known Engineering Limitations
+## 15. Architecture Trade-Offs
+
+| Area | Implemented Choice | Trade-Off & Rationale |
+| --- | --- | --- |
+| **MongoDB write consistency** | Compare-and-swap (`scoreboard.lastSeq`) + startup reconciliation, no transactions | Works on standalone local MongoDB without replica-set setup, while preventing duplicate/partial state updates; rare crash between `Ball` insert and `Match` update heals on the next tick via `reconcileMatchState()`. |
+| **AI commentary reliability** | Asynchronous `setImmediate` + bounded in-memory retries (`3` attempts), non-persisted | Keeps live ball broadcasts completely unblocked and avoids extra DB writes per commentary line; trade-off is that late joiners don't see past commentary and retries are lost on restart or failover. |
+| **Chat moderation** | Fail-closed Gemini check (`422` reject, `503` on outage/`429` cooldown) | Protects community safety so unmoderated text is never published; trade-off is chat becomes temporarily unavailable during Gemini outages or free-tier quota saturation. |
+| **Rate limit & moderation cooldown** | Per-process `Map` / module timestamp | Zero extra infrastructure required for single-instance runs; trade-off is limits and cooldowns reset on restart and are not shared across multiple backend instances. |
+| **Client memory vs history** | Unbounded chunked WS replay + bounded React state (`MAX_BALLS_IN_STATE = 300`) + REST pagination | Protects browser memory during endless demo loops while still letting `GET /api/matches/:id/balls?since=N` recover all cycles server-side. |
+| **Frontend routing** | Hash routing (`#/matches/:matchId`) | Deep links and Web Push `notificationclick` targets work on static hosts without custom rewrite rules; trade-off is `#` in URLs. |
+| **Match data source** | Built-in `2.5s` simulator (synthetic deliveries) | Guarantees a persistent, always-live demo without paid cricket API keys or external rate limits; not real match data. |
+
+---
+
+## 16. Scaling Discussion: 50 vs 100,000 Concurrent Fans
+
+This section clearly distinguishes **currently implemented behavior** from **proposed improvements** that are not yet built.
+
+### 50 Concurrent Fans *(Architectural Estimate — Not a Production Capacity Benchmark)*
+
+These notes are an architectural estimate for single-match fanout rather than a live Render/Atlas benchmark (only an isolated local loopback 50-client test has been measured in `server/tests/wsLoadReconnect.test.js`):
+
+- **Compute & sockets:** One Node.js backend instance is expected to handle 50 WebSocket connections (or 2+ instances coordinated via the existing Redis pub/sub hub and leader lease). At `2.5s`/ball (`24` balls/min), live ball fanout is ~`1,200` outbound WebSocket frames/min.
+- **Database:** MongoDB Atlas (free/shared tier) is expected to handle ~`0.4` ball writes/sec plus occasional predictions, chat, and leaderboard aggregations.
+- **Primary bottleneck at 50 fans:** **Google Gemini API quota**, not CPU or MongoDB. Per-ball commentary generates ~`24` calls/min per active match regardless of fan count, while concurrent chat moderation and Ask the Match requests can trigger HTTP `429` cooldowns on low-quota tiers.
+
+### 100,000 Concurrent Fans *(Proposed Scaling Requirements — Not Currently Deployed)*
+
+The items below describe proposed scaling requirements and infrastructure upgrades — none are currently deployed in production. Scaling the current codebase to 100k concurrent fans exposes concrete bottlenecks:
+
+1. **WebSocket Gateway Tier & Backpressure (Bottleneck: single-process sockets & OS limits)**
+   - *Current:* Each Express process terminates HTTP and WebSockets directly in `wsServer.js`.
+   - *Proposed:* Split stateless REST APIs from horizontally scaled WebSocket gateway nodes (e.g., 10–25 pods behind an L4/L7 load balancer with TLS termination, tuned OS file descriptors, and keepalive limits). Move cross-node fanout to sharded Redis Streams, NATS, or Kafka to avoid classic Redis pub/sub single-channel fanout saturation.
+2. **Reconnect Replay Storms (Bottleneck: direct MongoDB reads per WS upgrade)**
+   - *Current:* Every reconnecting client triggers `Ball.find` chunks directly against MongoDB inside `replayRangeInChunks()`.
+   - *Proposed:* Add randomized exponential jitter on client reconnects, cache the last `N` deliveries per match in Redis (hot replay tier), serve read-heavy REST endpoints (`GET /api/matches`, `GET /api/matches/:id/balls`, `GET /api/matches/:id/summaries`, `GET /api/matches/:id/leaderboard`) through MongoDB read replicas + edge/CDN short-TTL caching (`1–5s`), and reserve MongoDB writes strictly for primary persistence.
+3. **Shared State for Rate Limits & Moderation (Bottleneck: per-process memory)**
+   - *Current:* `rateLimit.js` (`5` msg / `10s`) and `moderationService.js` `429` cooldowns live in process memory.
+   - *Proposed:* Move sliding-window rate limits and circuit-breaker cooldowns to Redis (atomic Lua scripts), add lightweight deterministic pre-filters before calling Gemini, and route accepted chat fanout through batched micro-frames (e.g., `100–250ms` coalescing) so hot chat rooms don't overwhelm clients.
+4. **AI Persistence, Queues & Caching (Bottleneck: ephemeral retries & per-user LLM cost)**
+   - *Current:* Commentary retries live in memory and are not persisted; Ask the Match calls Gemini per request.
+   - *Proposed:* Persist commentary on `Ball` (or a dedicated collection), enqueue commentary/innings summaries/Ask requests onto durable workers (BullMQ/SQS) with backpressure and dead-letter visibility, and cache common Ask the Match answers keyed by `(matchId, lastSeq, normalizedQuestion)`.
+5. **Web Push Fanout (Bottleneck: single-callback `Promise.allSettled`)**
+   - *Current:* `pushService.js` fetches all `PushSubscription` docs for a match and fans out concurrently inside one `setImmediate` callback.
+   - *Proposed:* Chunk subscriptions (e.g., `500–1,000` per job) through a bounded background worker pool with per-provider retry/throttling so a wicket alert doesn't spike process memory or outbound sockets.
+6. **Historical Data Growth (Bottleneck: unbounded `Ball` collection)**
+   - *Current:* Endless demo cycles append to `Ball` indefinitely (never deleted).
+   - *Proposed:* Archive completed cycles to cold object storage (or separate collections partitioned by match/cycle) while retaining hot active-cycle and recent-history data in MongoDB + Redis.
+
+---
+
+## 17. Known Engineering Limitations
 
 1. **In-memory rate limiting & moderation cooldown:** Chat rate limits (`5` / `10s`) and Gemini `429` moderation cooldowns are per-process and not shared across instances via Redis.
 2. **Ephemeral AI commentary:** Commentary is not persisted in MongoDB; retry queues live in memory and are lost on restart or leader failover.
 3. **Cross-cycle REST replay pagination:** `GET /api/matches/:id/balls?since=N` defaults to `cycleOnly=false` and bounds each response to `limit` (max `200`), returning `hasMore` and `nextSince` so callers page through large gaps cleanly. `MatchDetail.jsx` explicitly passes `cycleOnly: true`.
 4. **Ask the Match context window:** Answers are grounded in match metadata, current-cycle aggregates, and the last `24` balls only.
 5. **WebSocket `liveBuffer` drain nuance:** If `liveBuffer` fills during a slow replay, oldest buffered live entries could theoretically hit `MAX_LIVE_BUFFER_MESSAGES = 1000`, though normal simulator pacing (`2.5s`/ball) makes this unlikely in typical play.
-6. **Minor frontend state polish:** `BallFeed` does not reset its local `visibleLimit` on match switch, and `syncMatch` lacks an abort guard on rapid match navigation.
+6. **Minor frontend state polish:** `BallFeed` does not reset its local `visibleLimit` on match switch, and `syncMatch` in `MatchDetail.jsx` omits `signal` at its call site on line 455.
 7. **Simulated match data:** No external live cricket data provider is connected.
