@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import { api } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
+import {
+  MAX_PREDICTIONS_IN_STATE,
+  boundedPrepend,
+} from '../utils/matchState.js';
 
 const BUCKETS = ['0-5', '6-10', '11+'];
 
-export default function PredictionsPanel({ match, isOnline = true, refreshKey, onOpenAuth }) {
+function PredictionsPanel({ match, isOnline = true, refreshKey, onOpenAuth }) {
   const { token, isAuthenticated } = useAuth();
   const maxInnings = match.format === 'TEST' ? 4 : 2;
   const totalOvers = match.totalOvers || 20;
@@ -66,7 +70,9 @@ export default function PredictionsPanel({ match, isOnline = true, refreshKey, o
         token
       );
       const pred = data.prediction;
-      setMyPredictions((prev) => [pred, ...prev]);
+      setMyPredictions((prev) =>
+        boundedPrepend(prev, pred, MAX_PREDICTIONS_IN_STATE)
+      );
       setSubmitSuccess(
         `Saved prediction "${pred.bucket}" for Innings ${pred.innings}, Over ${pred.over + 1} (index ${pred.over}).`
       );
@@ -265,3 +271,5 @@ export default function PredictionsPanel({ match, isOnline = true, refreshKey, o
     </div>
   );
 }
+
+export default memo(PredictionsPanel);

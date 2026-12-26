@@ -1,6 +1,7 @@
+import { memo } from 'react';
 import { formatOvers, getSummaryFailureMessage } from '../utils/matchState.js';
 
-export default function InningsSummaryPanel({
+function InningsSummaryPanel({
   summaries = [],
   currentCycleStartSeq = 0,
 }) {
@@ -74,3 +75,5 @@ export default function InningsSummaryPanel({
     </section>
   );
 }
+
+export default memo(InningsSummaryPanel);

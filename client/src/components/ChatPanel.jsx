@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { api } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { formatShortTime } from '../utils/matchState.js';
 
 const MAX_LENGTH = 500;
 
-export default function ChatPanel({ matchId, messages, isOnline = true, onOpenAuth }) {
+function ChatPanel({ matchId, messages, isOnline = true, onOpenAuth }) {
   const { token, user, isAuthenticated } = useAuth();
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -14,7 +14,9 @@ export default function ChatPanel({ matchId, messages, isOnline = true, onOpenAu
   const endRef = useRef(null);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (messages.length > 0) {
+      endRef.current?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+    }
   }, [messages.length]);
 
   const handleSubmit = async (e) => {
@@ -165,3 +167,5 @@ export default function ChatPanel({ matchId, messages, isOnline = true, onOpenAu
     </section>
   );
 }
+
+export default memo(ChatPanel);

@@ -108,9 +108,21 @@ export const api = {
   getMatch(matchId, { signal } = {}) {
     return request(`/api/matches/${encodeURIComponent(matchId)}`, { signal });
   },
-  getMatchBalls(matchId, since = 0, { signal } = {}) {
+  getMatchBalls(matchId, since = 0, { before, limit, cycleOnly, signal } = {}) {
+    const params = new URLSearchParams({
+      since: String(Math.max(0, since || 0)),
+    });
+    if (before !== undefined && before !== null) {
+      params.set('before', String(before));
+    }
+    if (limit !== undefined && limit !== null) {
+      params.set('limit', String(limit));
+    }
+    if (cycleOnly !== undefined && cycleOnly !== null) {
+      params.set('cycleOnly', String(cycleOnly));
+    }
     return request(
-      `/api/matches/${encodeURIComponent(matchId)}/balls?since=${encodeURIComponent(since)}`,
+      `/api/matches/${encodeURIComponent(matchId)}/balls?${params.toString()}`,
       { signal }
     );
   },

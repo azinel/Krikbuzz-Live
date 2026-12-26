@@ -13,6 +13,10 @@ const NON_NEGATIVE_INT_REGEX = /^\d+$/;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 const MAX_BUFFERED_BYTES = 1024 * 1024; // 1 MiB backpressure limit
 const MAX_LIVE_BUFFER_MESSAGES = 1000;
+export const DEFAULT_REPLAY_CHUNK_SIZE = 100;
+export const MAX_REPLAY_BALLS = DEFAULT_REPLAY_CHUNK_SIZE;
+const DEFAULT_REPLAY_DRAIN_TIMEOUT_MS = 5000;
+const REPLAY_DRAIN_POLL_MS = 20;
 
 function logEvent(level, event, details = {}) {
   const payload = {
@@ -163,6 +167,14 @@ export function attachWebSocketServer(httpServer, options = {}) {
   const maxBufferedBytes = options.maxBufferedBytes ?? MAX_BUFFERED_BYTES;
   const maxLiveBufferMessages =
     options.maxLiveBufferMessages ?? MAX_LIVE_BUFFER_MESSAGES;
+  const replayChunkSize = Math.max(
+    1,
+    options.replayChunkSize ?? options.maxReplayBalls ?? DEFAULT_REPLAY_CHUNK_SIZE
+  );
+  const replayHighWaterBytes =
+    options.replayHighWaterBytes ?? Math.floor(maxBufferedBytes / 2);
+  const replayDrainTimeoutMs =
+    options.replayDrainTimeoutMs ?? DEFAULT_REPLAY_DRAIN_TIMEOUT_MS;
 
   const wss = new WebSocketServer({ noServer: true });
   const matchClients = new Map(); // matchId -> Set<client>
@@ -216,9 +228,90 @@ export function attachWebSocketServer(httpServer, options = {}) {
     return true;
   }
 
+  async function waitForBufferDrain(client) {
+    const { ws } = client;
+    if (client.closed || closed || ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    if (ws.bufferedAmount <= replayHighWaterBytes) {
+      return true;
+    }
+
+    const deadline = Date.now() + replayDrainTimeoutMs;
+    while (
+      !client.closed &&
+      !closed &&
+      ws.readyState === WebSocket.OPEN &&
+      ws.bufferedAmount > replayHighWaterBytes &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, REPLAY_DRAIN_POLL_MS));
+    }
+
+    if (client.closed || closed || ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+
+    if (ws.bufferedAmount > maxBufferedBytes) {
+      logEvent('info', 'ws_slow_client_terminated', {
+        matchId: client.matchId,
+        userId: client.user.id,
+        bufferedAmount: ws.bufferedAmount,
+      });
+      removeClient(client);
+      ws.terminate();
+      return false;
+    }
+
+    return true;
+  }
+
+  async function replayRangeInChunks(client, afterSeq, upToSeq) {
+    let cursorSeq = afterSeq;
+
+    while (cursorSeq < upToSeq) {
+      if (client.closed || closed) return false;
+
+      const chunk = await Ball.find({
+        match: client.matchObjectId,
+        seq: { $gt: cursorSeq, $lte: upToSeq },
+      })
+        .sort({ seq: 1 })
+        .limit(replayChunkSize)
+        .select('-__v')
+        .lean();
+
+      if (client.closed || closed) return false;
+      if (chunk.length === 0) break;
+
+      for (const ball of chunk) {
+        if (ball.seq <= client.lastSentSeq) {
+          cursorSeq = Math.max(cursorSeq, ball.seq);
+          continue;
+        }
+        const canSend = await waitForBufferDrain(client);
+        if (!canSend) return false;
+
+        const { seq, payload } = formatBallMessage(ball);
+        if (!safeSend(client, payload)) {
+          return false;
+        }
+        client.lastSentSeq = seq;
+        cursorSeq = seq;
+      }
+
+      if (chunk.length < replayChunkSize) {
+        break;
+      }
+    }
+
+    return true;
+  }
+
   async function replayAndGoLive(client, since) {
     try {
-      // Read the match's committed lastSeq so we never replay uncommitted/orphaned balls.
+      // Read committed lastSeq so we replay every committed delivery across all cycles
+      // without leaking uncommitted balls or truncating at cycleStartSeq.
       const matchSnapshot = await Match.findById(client.matchObjectId)
         .select('scoreboard.lastSeq')
         .lean();
@@ -226,37 +319,52 @@ export function attachWebSocketServer(httpServer, options = {}) {
       if (client.closed || closed) return;
 
       const committedLastSeq = matchSnapshot?.scoreboard?.lastSeq || 0;
-      if (committedLastSeq > since) {
-        const replayBalls = await Ball.find({
-          match: client.matchObjectId,
-          seq: { $gt: since, $lte: committedLastSeq },
-        })
-          .sort({ seq: 1 })
-          .select('-__v')
-          .lean();
+      const replaySince = since;
+      client.lastSentSeq = Math.max(client.lastSentSeq, replaySince);
 
-        if (client.closed || closed) return;
-
-        for (const ball of replayBalls) {
-          if (ball.seq <= client.lastSentSeq) continue;
-          const { seq, payload } = formatBallMessage(ball);
-          if (!safeSend(client, payload)) {
-            return;
-          }
-          client.lastSentSeq = seq;
-        }
+      // Replay EVERY missed persisted delivery in bounded ascending chunks (no truncation).
+      if (committedLastSeq > replaySince) {
+        const ok = await replayRangeInChunks(client, replaySince, committedLastSeq);
+        if (!ok) return;
       }
 
-      // Synchronously drain live deliveries buffered during replay to avoid gaps/duplicates.
-      const buffered = client.liveBuffer.splice(0);
-      buffered.sort((a, b) => a.seq - b.seq);
-
-      for (const item of buffered) {
-        if (item.seq <= client.lastSentSeq) continue;
-        if (!safeSend(client, item.payload)) {
-          return;
+      // Drain buffered live messages only after historical replay completes.
+      // Fill any seq gap between the replayed snapshot and earliest buffered live ball before going live.
+      const gapFillAttempted = new Set();
+      while (!client.closed && !closed) {
+        const buffered = client.liveBuffer.splice(0);
+        if (buffered.length === 0) {
+          break;
         }
-        client.lastSentSeq = item.seq;
+        buffered.sort((a, b) => a.seq - b.seq);
+
+        const firstNew = buffered.find((item) => item.seq > client.lastSentSeq);
+        if (
+          firstNew &&
+          firstNew.seq > client.lastSentSeq + 1 &&
+          !gapFillAttempted.has(firstNew.seq - 1)
+        ) {
+          const gapEndSeq = firstNew.seq - 1;
+          gapFillAttempted.add(gapEndSeq);
+          // Re-queue current buffered items so they wait behind the gap fill in exact ascending order.
+          client.liveBuffer.unshift(...buffered);
+          const ok = await replayRangeInChunks(
+            client,
+            client.lastSentSeq,
+            gapEndSeq
+          );
+          if (!ok) return;
+          continue;
+        }
+
+        // Send all buffered items synchronously once contiguous with lastSentSeq.
+        for (const item of buffered) {
+          if (item.seq <= client.lastSentSeq) continue;
+          if (!safeSend(client, item.payload)) {
+            return;
+          }
+          client.lastSentSeq = item.seq;
+        }
       }
 
       client.replaying = false;

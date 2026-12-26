@@ -7,12 +7,21 @@ import {
 import { useAuth } from '../context/AuthContext.jsx';
 import { useMatchSocket } from '../hooks/useMatchSocket.js';
 import {
+  INITIAL_BALLS_LIMIT,
+  MAX_BALLS_IN_STATE,
+  MAX_CHATS_IN_STATE,
+  MAX_COMMENTARY_IN_STATE,
+  MAX_SUMMARIES_IN_STATE,
+  OLDER_BALLS_PAGE_SIZE,
   applyBallToMatch,
+  applyOlderBallsResult,
   getHighestSeq,
   mergeBallList,
   mergeChatList,
   mergeInitialBalls,
   mergeInningsSummaries,
+  pruneCommentaryMap,
+  resolveBackwardPaginationState,
 } from '../utils/matchState.js';
 import Scoreboard from './Scoreboard.jsx';
 import WicketAlertsButton from './WicketAlertsButton.jsx';
@@ -28,10 +37,16 @@ const TABS = [
   { id: 'ask', label: 'Ask AI' },
 ];
 
+const CACHE_WRITE_THROTTLE_MS = 5000;
+
 export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAuth }) {
   const { token, isAuthenticated, logout } = useAuth();
   const [match, setMatch] = useState(null);
   const [balls, setBalls] = useState([]);
+  const [hasMoreBalls, setHasMoreBalls] = useState(false);
+  const [nextBeforeSeq, setNextBeforeSeq] = useState(null);
+  const [loadingOlderBalls, setLoadingOlderBalls] = useState(false);
+  const [olderBallsError, setOlderBallsError] = useState('');
   const [chats, setChats] = useState([]);
   const [summaries, setSummaries] = useState([]);
   const [commentaryMap, setCommentaryMap] = useState({});
@@ -44,9 +59,23 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
   const [leaderboardRefreshKey, setLeaderboardRefreshKey] = useState(0);
 
   const initialSeqRef = useRef(0);
+  const activeMatchIdRef = useRef(matchId);
+  activeMatchIdRef.current = matchId;
+  const olderBallsControllerRef = useRef(null);
+  const paginationRef = useRef({ hasMore: false, nextBefore: null });
+  const matchRef = useRef(null);
+  const ballsRef = useRef([]);
+  const lastCacheWriteAtRef = useRef(0);
   const pendingTimersRef = useRef(new Map());
   const prevOversRef = useRef(0);
   const prevOnlineRef = useRef(isOnline);
+
+  const clearAllPendingTimers = useCallback((timersMap = pendingTimersRef.current) => {
+    for (const timerId of timersMap.values()) {
+      window.clearTimeout(timerId);
+    }
+    timersMap.clear();
+  }, []);
 
   const clearPendingTimer = useCallback((seq) => {
     const timer = pendingTimersRef.current.get(seq);
@@ -62,41 +91,65 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
     });
   }, []);
 
+  const writeScorecardCache = useCallback((nextMatch, force = false) => {
+    if (!nextMatch) return;
+    const now = Date.now();
+    if (!force && now - lastCacheWriteAtRef.current < CACHE_WRITE_THROTTLE_MS) {
+      return;
+    }
+    lastCacheWriteAtRef.current = now;
+    saveCachedScorecard(nextMatch);
+    setCachedAt(now);
+  }, []);
+
   const syncMatch = useCallback(async (signal) => {
     try {
       const data = await api.getMatch(matchId, { signal });
       if (data?.match) {
+        matchRef.current = data.match;
         setMatch(data.match);
         setIsStaleOffline(false);
-        setCachedAt(Date.now());
-        saveCachedScorecard(data.match);
+        writeScorecardCache(data.match, true);
         prevOversRef.current = data.match.scoreboard?.overs ?? 0;
       }
     } catch {
       // Background sync failure keeps current live state intact.
     }
-  }, [matchId]);
+  }, [matchId, writeScorecardCache]);
 
-  // Initial load of match details + persisted ball history.
+  // Initial load of match details + latest bounded slice of persisted ball history.
   useEffect(() => {
     const controller = new AbortController();
     const timersMap = pendingTimersRef.current;
+
+    olderBallsControllerRef.current?.abort();
+    olderBallsControllerRef.current = null;
 
     setLoading(true);
     setError('');
     setIsStaleOffline(false);
     setCachedAt(null);
+    matchRef.current = null;
+    ballsRef.current = [];
+    lastCacheWriteAtRef.current = 0;
     setMatch(null);
     setBalls([]);
+    paginationRef.current = { hasMore: false, nextBefore: null };
+    setHasMoreBalls(false);
+    setNextBeforeSeq(null);
+    setLoadingOlderBalls(false);
+    setOlderBallsError('');
     setChats([]);
     setSummaries([]);
     setCommentaryMap({});
     setPendingCommentarySeqs(new Set());
     initialSeqRef.current = 0;
+    clearAllPendingTimers(timersMap);
 
     if (!isOnline) {
       const cached = loadCachedScorecard(matchId);
       if (cached) {
+        matchRef.current = cached.match;
         setMatch(cached.match);
         setCachedAt(cached.cachedAt);
         setIsStaleOffline(true);
@@ -109,7 +162,9 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
       setLoading(false);
       return () => {
         controller.abort();
-        timersMap.clear();
+        olderBallsControllerRef.current?.abort();
+        olderBallsControllerRef.current = null;
+        clearAllPendingTimers(timersMap);
       };
     }
 
@@ -117,7 +172,10 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
       try {
         const [matchData, ballsData, summariesData] = await Promise.all([
           api.getMatch(matchId, { signal: controller.signal }),
-          api.getMatchBalls(matchId, 0, { signal: controller.signal }),
+          api.getMatchBalls(matchId, 0, {
+            limit: INITIAL_BALLS_LIMIT,
+            signal: controller.signal,
+          }),
           api.getInningsSummaries(matchId, { signal: controller.signal }).catch(() => null),
         ]);
 
@@ -129,9 +187,9 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
           ? summariesData.summaries
           : [];
 
+        matchRef.current = fetchedMatch;
         if (fetchedMatch) {
-          saveCachedScorecard(fetchedMatch);
-          setCachedAt(Date.now());
+          writeScorecardCache(fetchedMatch, true);
         }
         setMatch(fetchedMatch);
         setIsStaleOffline(false);
@@ -139,19 +197,32 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
         setSummaries((prev) => {
           let merged = prev;
           for (const item of fetchedSummaries) {
-            merged = mergeInningsSummaries(merged, item);
+            merged = mergeInningsSummaries(merged, item, MAX_SUMMARIES_IN_STATE);
           }
           return merged;
         });
-        setBalls((prev) => {
-          const merged = mergeInitialBalls(prev, fetchedBalls);
-          initialSeqRef.current = getHighestSeq(merged);
-          return merged;
-        });
+
+        const mergedBalls = mergeInitialBalls(
+          ballsRef.current,
+          fetchedBalls,
+          MAX_BALLS_IN_STATE
+        );
+        ballsRef.current = mergedBalls;
+        initialSeqRef.current = getHighestSeq(mergedBalls);
+        setBalls(mergedBalls);
+        const nextPagination = resolveBackwardPaginationState(
+          paginationRef.current,
+          ballsData,
+          { mode: 'initial' }
+        );
+        paginationRef.current = nextPagination;
+        setHasMoreBalls(nextPagination.hasMore);
+        setNextBeforeSeq(nextPagination.nextBefore);
       } catch (err) {
         if (err?.name === 'AbortError') return;
         const cached = loadCachedScorecard(matchId);
         if (cached) {
+          matchRef.current = cached.match;
           setMatch(cached.match);
           setCachedAt(cached.cachedAt);
           setIsStaleOffline(true);
@@ -168,19 +239,18 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
 
     return () => {
       controller.abort();
-      for (const t of timersMap.values()) {
-        window.clearTimeout(t);
-      }
-      timersMap.clear();
+      olderBallsControllerRef.current?.abort();
+      olderBallsControllerRef.current = null;
+      clearAllPendingTimers(timersMap);
     };
-  }, [matchId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [matchId, clearAllPendingTimers, writeScorecardCache]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Track offline/online transitions cleanly so displayed scorecards are never misrepresented as live.
   useEffect(() => {
     const wasOnline = prevOnlineRef.current;
     prevOnlineRef.current = isOnline;
 
-    if (!isOnline && match) {
+    if (!isOnline && matchRef.current) {
       setIsStaleOffline(true);
       return;
     }
@@ -189,27 +259,42 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
       const controller = new AbortController();
       (async () => {
         try {
+          const catchupSince = initialSeqRef.current || 0;
           const [matchData, ballsData] = await Promise.all([
             api.getMatch(matchId, { signal: controller.signal }),
-            api.getMatchBalls(matchId, initialSeqRef.current || 0, {
+            api.getMatchBalls(matchId, catchupSince, {
+              limit: INITIAL_BALLS_LIMIT,
               signal: controller.signal,
             }),
           ]);
           if (controller.signal.aborted) return;
           if (matchData?.match) {
+            matchRef.current = matchData.match;
             setMatch(matchData.match);
-            setCachedAt(Date.now());
+            writeScorecardCache(matchData.match, true);
             setIsStaleOffline(false);
             setError('');
-            saveCachedScorecard(matchData.match);
             prevOversRef.current = matchData.match.scoreboard?.overs ?? 0;
           }
           if (Array.isArray(ballsData?.balls) && ballsData.balls.length > 0) {
-            setBalls((prev) => {
-              const merged = mergeInitialBalls(prev, ballsData.balls);
-              initialSeqRef.current = getHighestSeq(merged);
-              return merged;
-            });
+            const merged = mergeInitialBalls(
+              ballsRef.current,
+              ballsData.balls,
+              MAX_BALLS_IN_STATE
+            );
+            ballsRef.current = merged;
+            initialSeqRef.current = getHighestSeq(merged);
+            setBalls(merged);
+            if (catchupSince === 0) {
+              const nextPagination = resolveBackwardPaginationState(
+                paginationRef.current,
+                ballsData,
+                { mode: 'initial' }
+              );
+              paginationRef.current = nextPagination;
+              setHasMoreBalls(nextPagination.hasMore);
+              setNextBeforeSeq(nextPagination.nextBefore);
+            }
           }
         } catch {
           // Stay marked stale if reconnection failed.
@@ -218,67 +303,155 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
       return () => controller.abort();
     }
     return undefined;
-  }, [isOnline, matchId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isOnline, matchId, writeScorecardCache]);
+
+  const handleLoadOlderBalls = useCallback(async () => {
+    if (
+      !isOnline ||
+      loadingOlderBalls ||
+      !hasMoreBalls ||
+      !nextBeforeSeq ||
+      ballsRef.current.length >= MAX_BALLS_IN_STATE
+    ) {
+      return;
+    }
+
+    const requestMatchId = matchId;
+    olderBallsControllerRef.current?.abort();
+    const controller = new AbortController();
+    olderBallsControllerRef.current = controller;
+
+    setLoadingOlderBalls(true);
+    setOlderBallsError('');
+    try {
+      const data = await api.getMatchBalls(requestMatchId, 0, {
+        before: nextBeforeSeq,
+        limit: OLDER_BALLS_PAGE_SIZE,
+        signal: controller.signal,
+      });
+      const result = applyOlderBallsResult({
+        requestMatchId,
+        activeMatchId: activeMatchIdRef.current,
+        aborted: controller.signal.aborted,
+        currentBalls: ballsRef.current,
+        currentPagination: paginationRef.current,
+        data,
+        maxItems: MAX_BALLS_IN_STATE,
+      });
+      if (!result.applied) {
+        return;
+      }
+      if (result.balls !== ballsRef.current) {
+        ballsRef.current = result.balls;
+        setBalls(result.balls);
+      }
+      paginationRef.current = result.pagination;
+      setHasMoreBalls(result.pagination.hasMore);
+      setNextBeforeSeq(result.pagination.nextBefore);
+    } catch (err) {
+      if (
+        err?.name === 'AbortError' ||
+        controller.signal.aborted ||
+        activeMatchIdRef.current !== requestMatchId
+      ) {
+        return;
+      }
+      setOlderBallsError(err.message || 'Could not load older deliveries.');
+    } finally {
+      if (olderBallsControllerRef.current === controller) {
+        olderBallsControllerRef.current = null;
+      }
+      if (
+        !controller.signal.aborted &&
+        activeMatchIdRef.current === requestMatchId
+      ) {
+        setLoadingOlderBalls(false);
+      }
+    }
+  }, [isOnline, loadingOlderBalls, hasMoreBalls, nextBeforeSeq, matchId]);
 
   const handleBall = useCallback(
     (ball) => {
-      setBalls((prev) => {
-        const alreadyHave = prev.some((b) => b.seq === ball.seq);
-        if (!alreadyHave && ball.seq > initialSeqRef.current) {
-          // Mark newly arriving live balls as commentary-pending briefly until AI responds.
+      if (!ball || !Number.isInteger(ball.seq)) return;
+
+      const currentBalls = ballsRef.current;
+      const mergedBalls = mergeBallList(currentBalls, ball, MAX_BALLS_IN_STATE);
+      const isNewBall = mergedBalls !== currentBalls;
+
+      if (isNewBall) {
+        ballsRef.current = mergedBalls;
+        setBalls(mergedBalls);
+
+        // Side effects live outside React state updaters so StrictMode never leaks timers.
+        if (ball.seq > initialSeqRef.current) {
           setPendingCommentarySeqs((cur) => {
             if (cur.has(ball.seq)) return cur;
             const next = new Set(cur);
             next.add(ball.seq);
             return next;
           });
+          const existingTimer = pendingTimersRef.current.get(ball.seq);
+          if (existingTimer !== undefined) {
+            window.clearTimeout(existingTimer);
+          }
           const timeoutId = window.setTimeout(() => {
             clearPendingTimer(ball.seq);
           }, 10_000);
           pendingTimersRef.current.set(ball.seq, timeoutId);
         }
-        return mergeBallList(prev, ball);
-      });
+      }
 
-      setMatch((prev) => {
-        if (!prev) return prev;
-        const next = applyBallToMatch(prev, ball);
-        const nextOvers = next.scoreboard?.overs ?? 0;
-        const inningsChanged = ball.innings !== prev.currentInnings;
-        const becameSettledState =
-          next.status !== prev.status &&
-          (next.status === 'innings_break' || next.status === 'completed');
+      const prevMatch = matchRef.current;
+      if (prevMatch) {
+        const nextMatch = applyBallToMatch(prevMatch, ball);
+        if (nextMatch !== prevMatch) {
+          matchRef.current = nextMatch;
+          setMatch(nextMatch);
 
-        if (nextOvers > prevOversRef.current || becameSettledState) {
-          prevOversRef.current = nextOvers;
-          setLeaderboardRefreshKey((k) => k + 1);
+          const nextOvers = nextMatch.scoreboard?.overs ?? 0;
+          const overAdvanced = nextOvers > prevOversRef.current;
+          const inningsChanged = ball.innings !== prevMatch.currentInnings;
+          const becameSettledState =
+            nextMatch.status !== prevMatch.status &&
+            (nextMatch.status === 'innings_break' || nextMatch.status === 'completed');
+
+          if (overAdvanced || becameSettledState) {
+            prevOversRef.current = nextOvers;
+            setLeaderboardRefreshKey((k) => k + 1);
+          }
+
+          if (inningsChanged || becameSettledState) {
+            syncMatch();
+          }
+
+          writeScorecardCache(
+            nextMatch,
+            overAdvanced || inningsChanged || becameSettledState
+          );
         }
-
-        if (inningsChanged || becameSettledState) {
-          syncMatch();
-        }
-        saveCachedScorecard(next);
-        setCachedAt(Date.now());
-        return next;
-      });
+      }
     },
-    [clearPendingTimer, syncMatch]
+    [clearPendingTimer, syncMatch, writeScorecardCache]
   );
 
   const handleChat = useCallback((chat) => {
-    setChats((prev) => mergeChatList(prev, chat));
+    setChats((prev) => mergeChatList(prev, chat, MAX_CHATS_IN_STATE));
   }, []);
 
   const handleCommentary = useCallback(
     (seq, commentary) => {
-      setCommentaryMap((prev) => ({ ...prev, [seq]: commentary }));
+      setCommentaryMap((prev) =>
+        pruneCommentaryMap({ ...prev, [seq]: commentary }, MAX_COMMENTARY_IN_STATE)
+      );
       clearPendingTimer(seq);
     },
     [clearPendingTimer]
   );
 
   const handleInningsSummary = useCallback((summary) => {
-    setSummaries((prev) => mergeInningsSummaries(prev, summary));
+    setSummaries((prev) =>
+      mergeInningsSummaries(prev, summary, MAX_SUMMARIES_IN_STATE)
+    );
   }, []);
 
   const handleWsAuthError = useCallback(() => {
@@ -375,6 +548,12 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
             commentaryMap={commentaryMap}
             pendingCommentarySeqs={pendingCommentarySeqs}
             loading={false}
+            hasMore={hasMoreBalls}
+            loadingOlder={loadingOlderBalls}
+            olderError={olderBallsError}
+            isOnline={isOnline}
+            atMemoryCap={balls.length >= MAX_BALLS_IN_STATE}
+            onLoadOlder={handleLoadOlderBalls}
           />
         </div>
 

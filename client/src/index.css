@@ -874,6 +874,17 @@ textarea:focus-visible {
   animation: spin 0.9s linear infinite;
 }
 
+.feed-load-more {
+  margin-top: 0.75rem;
+  display: flex;
+  justify-content: center;
+}
+
+.feed-footer-note {
+  margin: 0.75rem 0 0;
+  text-align: center;
+}
+
 @keyframes spin {
   to {
     transform: rotate(360deg);

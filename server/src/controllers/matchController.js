@@ -28,7 +28,11 @@ export async function getMatch(req, res, next) {
 
 export async function getMatchBalls(req, res, next) {
   try {
-    const result = await getMatchBallsSince(req.params.id, req.query.since);
+    const result = await getMatchBallsSince(req.params.id, req.query.since, {
+      before: req.query.before,
+      limit: req.query.limit,
+      cycleOnly: req.query.cycleOnly,
+    });
     res.status(200).json(result);
   } catch (error) {
     next(error);

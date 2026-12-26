@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { api } from '../services/api.js';
 import {
   getNotificationPermission,
@@ -7,7 +7,7 @@ import {
   unsubscribeFromWicketPush,
 } from '../services/pushNotifications.js';
 
-export default function WicketAlertsButton({
+function WicketAlertsButton({
   matchId,
   token,
   isAuthenticated,
@@ -142,3 +142,5 @@ export default function WicketAlertsButton({
     </div>
   );
 }
+
+export default memo(WicketAlertsButton);

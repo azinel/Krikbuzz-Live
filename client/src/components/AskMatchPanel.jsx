@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
+import { MAX_ASK_HISTORY, boundedPrepend } from '../utils/matchState.js';
 import {
   DEFAULT_MAX_QUESTION_LENGTH,
   createSpeechRecognitionSession,
@@ -12,7 +13,7 @@ import {
 
 const MAX_QUESTION_LENGTH = DEFAULT_MAX_QUESTION_LENGTH;
 
-export default function AskMatchPanel({ matchId, isOnline = true, onOpenAuth }) {
+function AskMatchPanel({ matchId, isOnline = true, onOpenAuth }) {
   const { token, isAuthenticated } = useAuth();
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
@@ -166,10 +167,13 @@ export default function AskMatchPanel({ matchId, isOnline = true, onOpenAuth }) 
     setLoading(true);
     try {
       const data = await api.askMatch(matchId, trimmed, token);
-      setHistory((prev) => [
-        { id: `${Date.now()}`, question: trimmed, answer: data.answer },
-        ...prev,
-      ]);
+      setHistory((prev) =>
+        boundedPrepend(
+          prev,
+          { id: `${Date.now()}`, question: trimmed, answer: data.answer },
+          MAX_ASK_HISTORY
+        )
+      );
       setQuestion('');
     } catch (err) {
       if (err.status === 401) {
@@ -314,3 +318,5 @@ export default function AskMatchPanel({ matchId, isOnline = true, onOpenAuth }) 
     </section>
   );
 }
+
+export default memo(AskMatchPanel);

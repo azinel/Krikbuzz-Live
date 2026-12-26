@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react';
 import {
   formatMatchStatus,
   formatOvers,
@@ -27,7 +28,7 @@ function getConnectionLabel(wsStatus, isAuthenticated, reconnectAttempt, isOnlin
   }
 }
 
-export default function Scoreboard({
+function Scoreboard({
   match,
   balls,
   wsStatus,
@@ -39,7 +40,7 @@ export default function Scoreboard({
   cachedAt = null,
 }) {
   const sb = match.scoreboard || {};
-  const recentBalls = balls.slice(-12);
+  const recentBalls = useMemo(() => balls.slice(-12), [balls]);
   const conn = getConnectionLabel(wsStatus, isAuthenticated, reconnectAttempt, isOnline);
 
   return (
@@ -137,3 +138,5 @@ export default function Scoreboard({
     </section>
   );
 }
+
+export default memo(Scoreboard);

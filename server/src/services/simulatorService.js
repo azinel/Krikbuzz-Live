@@ -8,7 +8,9 @@ import {
 import { detectCompletedInnings } from './inningsSummaryService.js';
 
 export const DEMO_MATCH_ID = 'demo';
-export const DEFAULT_INTERVAL_MS = 2500;
+export const DEFAULT_INTERVAL_MS = 30_000;
+export const DEFAULT_OVER_BREAK_MS = 90_000;
+const DEFAULT_LEASE_RENEW_MS = 4_000;
 const DEFAULT_DEMO_OVERS = 5;
 
 const DEMO_MATCH_SEED = {
@@ -53,6 +55,7 @@ const BATTER_NAMES = [
 ];
 
 const activeSimulators = new Map();
+const startingSimulators = new Map();
 let onBallCommitted = null;
 let onInningsCompleted = null;
 let leaderCoordinator = null;
@@ -508,16 +511,62 @@ export async function runSimulationStep(rawMatchId, options = {}) {
   return { action: 'delivery_recorded', match: updatedMatch, ball: savedBall };
 }
 
+export function getNextDeliveryDelayMs(match, lastBall, options = {}) {
+  const intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
+  const overBreakMs = options.overBreakMs ?? DEFAULT_OVER_BREAK_MS;
+  const nowMs = options.nowMs ?? Date.now();
+
+  if (!match || !lastBall) {
+    return 0;
+  }
+
+  const cycleStartSeq = Number.isInteger(match.cycleStartSeq)
+    ? match.cycleStartSeq
+    : 0;
+  // No balls bowled yet in the current cycle or current innings: ready immediately.
+  if (lastBall.seq <= cycleStartSeq) {
+    return 0;
+  }
+  if (match.status === 'live' && lastBall.innings !== match.currentInnings) {
+    return 0;
+  }
+
+  const sb = match.scoreboard || {};
+  // Check isLegalDelivery so a wide/no-ball bowled at the start of the new over
+  // (where overs > 0 && balls === 0 still holds) never triggers a second 90s break.
+  const completedOverBreak =
+    isLegalDelivery(lastBall) &&
+    (sb.overs || 0) > 0 &&
+    (sb.balls || 0) === 0;
+
+  const requiredDelayMs = completedOverBreak ? overBreakMs : intervalMs;
+  const lastTs = lastBall.timestamp
+    ? new Date(lastBall.timestamp).getTime()
+    : 0;
+  if (!Number.isFinite(lastTs) || lastTs <= 0) {
+    return 0;
+  }
+
+  const elapsedMs = Math.max(0, nowMs - lastTs);
+  return Math.max(0, requiredDelayMs - elapsedMs);
+}
+
 export function getSimulatorStatus(rawMatchId) {
   const matchId = normalizeMatchId(rawMatchId);
   const state = activeSimulators.get(matchId);
   if (!state) {
-    return { matchId, running: false, intervalMs: null };
+    return {
+      matchId,
+      running: false,
+      intervalMs: null,
+      overBreakMs: null,
+    };
   }
   return {
     matchId,
     running: true,
     intervalMs: state.intervalMs,
+    overBreakMs: state.overBreakMs,
     inFlight: state.inFlight,
   };
 }
@@ -525,78 +574,211 @@ export function getSimulatorStatus(rawMatchId) {
 export async function startSimulator(rawMatchId = DEMO_MATCH_ID, options = {}) {
   const matchId = normalizeMatchId(rawMatchId);
   const intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
+  const overBreakMs = options.overBreakMs ?? DEFAULT_OVER_BREAK_MS;
+  const leaseRenewMs =
+    options.leaseRenewMs ??
+    Math.min(DEFAULT_LEASE_RENEW_MS, Math.max(20, Math.floor(intervalMs / 2)));
 
-  const match = await Match.findOne({ matchId }).select('-__v').lean();
-  if (!match) {
-    throw new AppError(404, 'Match not found');
+  // Atomic per-match startup guard prevents duplicate timers from concurrent start calls
+  // and allows stopSimulator/stopAllSimulators to cancel an in-flight startup cleanly.
+  const inFlightStart = startingSimulators.get(matchId);
+  if (inFlightStart) {
+    const startResult = await inFlightStart.promise;
+    const existing = activeSimulators.get(matchId);
+    if (existing) {
+      return {
+        matchId,
+        status: 'already_running',
+        running: true,
+        intervalMs: existing.intervalMs,
+        overBreakMs: existing.overBreakMs,
+        match: startResult.match,
+      };
+    }
+    return startResult;
   }
 
-  const existing = activeSimulators.get(matchId);
-  if (existing) {
-    return {
-      matchId,
-      status: 'already_running',
-      running: true,
-      intervalMs: existing.intervalMs,
-      match,
+  const startupEntry = { promise: null, cancelled: false };
+  const startPromise = (async () => {
+    const match = await Match.findOne({ matchId }).select('-__v').lean();
+    if (!match) {
+      throw new AppError(404, 'Match not found');
+    }
+
+    if (startupEntry.cancelled) {
+      logEvent('info', 'simulator_start_cancelled', { matchId });
+      return {
+        matchId,
+        status: 'stopped',
+        running: false,
+        intervalMs: null,
+        overBreakMs: null,
+        match,
+      };
+    }
+
+    const existing = activeSimulators.get(matchId);
+    if (existing) {
+      return {
+        matchId,
+        status: 'already_running',
+        running: true,
+        intervalMs: existing.intervalMs,
+        overBreakMs: existing.overBreakMs,
+        match,
+      };
+    }
+
+    const state = {
+      timer: null,
+      stopped: false,
+      inFlight: false,
+      currentTickPromise: null,
+      intervalMs,
+      overBreakMs,
+      leaseRenewMs,
     };
-  }
 
-  const state = {
-    timer: null,
-    inFlight: false,
-    currentTickPromise: null,
-    intervalMs,
-  };
+    const scheduleNext = (delayMs) => {
+      if (state.stopped) return;
+      if (state.timer !== null) {
+        clearTimeout(state.timer);
+        state.timer = null;
+      }
+      const clampedDelay = Math.max(0, delayMs);
+      const wakeDelay = leaderCoordinator
+        ? Math.min(clampedDelay, state.leaseRenewMs)
+        : clampedDelay;
+      state.timer = setTimeout(() => {
+        state.timer = null;
+        executeTick();
+      }, wakeDelay);
+    };
 
-  const executeTick = () => {
-    if (state.inFlight) return;
-    state.inFlight = true;
-    state.currentTickPromise = (async () => {
-      if (leaderCoordinator) {
-        const isLeader = await leaderCoordinator.acquireOrRenew(matchId);
-        if (!isLeader) {
+    const executeTick = () => {
+      if (state.stopped || state.inFlight) return;
+      state.inFlight = true;
+      let nextDelayMs = state.intervalMs;
+
+      state.currentTickPromise = (async () => {
+        if (leaderCoordinator) {
+          const isLeader = await leaderCoordinator.acquireOrRenew(matchId);
+          if (!isLeader) {
+            nextDelayMs = state.leaseRenewMs;
+            return;
+          }
+        }
+
+        const currentMatch = await Match.findOne({ matchId })
+          .select('_id status currentInnings cycleStartSeq scoreboard.overs scoreboard.balls scoreboard.lastSeq')
+          .lean();
+
+        if (!currentMatch) {
+          nextDelayMs = state.intervalMs;
           return;
         }
-      }
-      await runSimulationStep(matchId);
-    })()
-      .catch((error) => {
-        logEvent('error', 'simulator_tick_failed', {
-          matchId,
-          name: error?.name,
-          code: error?.code,
-          message: error?.message,
+
+        const lastBall = await Ball.findOne({ match: currentMatch._id })
+          .sort({ seq: -1 })
+          .select('seq innings extras.type timestamp')
+          .lean();
+
+        const waitMs = getNextDeliveryDelayMs(currentMatch, lastBall, {
+          intervalMs: state.intervalMs,
+          overBreakMs: state.overBreakMs,
         });
-      })
-      .finally(() => {
-        state.inFlight = false;
-        state.currentTickPromise = null;
-      });
-  };
 
-  state.timer = setInterval(executeTick, intervalMs);
-  activeSimulators.set(matchId, state);
+        if (waitMs > 0) {
+          nextDelayMs = waitMs;
+          return;
+        }
 
-  logEvent('info', 'simulator_started', { matchId, intervalMs });
+        const stepResult = await runSimulationStep(matchId);
+        if (state.stopped) return;
 
-  return {
-    matchId,
-    status: 'started',
-    running: true,
-    intervalMs,
-    match,
-  };
+        if (stepResult?.ball) {
+          nextDelayMs = getNextDeliveryDelayMs(stepResult.match, stepResult.ball, {
+            intervalMs: state.intervalMs,
+            overBreakMs: state.overBreakMs,
+          });
+        } else if (
+          stepResult?.action === 'innings_started' ||
+          stepResult?.action === 'cycle_restarted'
+        ) {
+          nextDelayMs = 0;
+        } else {
+          nextDelayMs = state.intervalMs;
+        }
+      })()
+        .catch((error) => {
+          logEvent('error', 'simulator_tick_failed', {
+            matchId,
+            name: error?.name,
+            code: error?.code,
+            message: error?.message,
+          });
+          nextDelayMs = state.intervalMs;
+        })
+        .finally(() => {
+          state.inFlight = false;
+          state.currentTickPromise = null;
+          if (!state.stopped) {
+            scheduleNext(nextDelayMs);
+          }
+        });
+    };
+
+    activeSimulators.set(matchId, state);
+    scheduleNext(intervalMs);
+
+    logEvent('info', 'simulator_started', {
+      matchId,
+      intervalMs,
+      overBreakMs,
+    });
+
+    return {
+      matchId,
+      status: 'started',
+      running: true,
+      intervalMs,
+      overBreakMs,
+      match,
+    };
+  })();
+
+  startupEntry.promise = startPromise;
+  startingSimulators.set(matchId, startupEntry);
+  try {
+    return await startPromise;
+  } finally {
+    if (startingSimulators.get(matchId) === startupEntry) {
+      startingSimulators.delete(matchId);
+    }
+  }
 }
 
 export async function stopSimulator(rawMatchId) {
   const matchId = normalizeMatchId(rawMatchId);
-  const state = activeSimulators.get(matchId);
-  if (!state) {
-    return false;
+  let cancelledStartup = false;
+
+  const inFlightStart = startingSimulators.get(matchId);
+  if (inFlightStart) {
+    inFlightStart.cancelled = true;
+    cancelledStartup = true;
+    await inFlightStart.promise.catch(() => {});
   }
 
-  clearInterval(state.timer);
+  const state = activeSimulators.get(matchId);
+  if (!state) {
+    return cancelledStartup;
+  }
+
+  state.stopped = true;
+  if (state.timer !== null) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
   activeSimulators.delete(matchId);
 
   if (state.currentTickPromise) {
@@ -612,6 +794,9 @@ export async function stopSimulator(rawMatchId) {
 }
 
 export async function stopAllSimulators() {
-  const matchIds = Array.from(activeSimulators.keys());
-  await Promise.all(matchIds.map((id) => stopSimulator(id)));
+  const matchIds = new Set([
+    ...activeSimulators.keys(),
+    ...startingSimulators.keys(),
+  ]);
+  await Promise.all(Array.from(matchIds).map((id) => stopSimulator(id)));
 }

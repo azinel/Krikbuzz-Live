@@ -5,6 +5,8 @@ import { AppError } from '../utils/AppError.js';
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
+export const DEFAULT_BALLS_LIMIT = 100;
+export const MAX_BALLS_LIMIT = 200;
 const NON_NEGATIVE_INT_REGEX = /^\d+$/;
 
 function normalizeMatchId(rawId) {
@@ -112,26 +114,138 @@ export async function getMatchById(rawMatchId) {
   return { match };
 }
 
-export async function getMatchBallsSince(rawMatchId, rawSince) {
+function parseOptionalPositiveInt(rawValue, fieldName, maxValue = null) {
+  if (rawValue === undefined || rawValue === '') {
+    return null;
+  }
+
+  if (
+    typeof rawValue !== 'string' ||
+    !NON_NEGATIVE_INT_REGEX.test(rawValue) ||
+    !Number.isSafeInteger(Number(rawValue)) ||
+    Number(rawValue) < 1 ||
+    (maxValue !== null && Number(rawValue) > maxValue)
+  ) {
+    const constraint =
+      maxValue !== null
+        ? `an integer between 1 and ${maxValue}`
+        : 'a positive integer';
+    throw new AppError(400, 'Validation failed', [
+      { field: fieldName, message: `${fieldName} must be ${constraint}` },
+    ]);
+  }
+
+  return Number(rawValue);
+}
+
+function parseOptionalBoolean(rawValue, fieldName, defaultValue) {
+  if (rawValue === undefined || rawValue === '') {
+    return defaultValue;
+  }
+  if (rawValue === 'true' || rawValue === true) {
+    return true;
+  }
+  if (rawValue === 'false' || rawValue === false) {
+    return false;
+  }
+  throw new AppError(400, 'Validation failed', [
+    { field: fieldName, message: `${fieldName} must be "true" or "false"` },
+  ]);
+}
+
+export async function getMatchBallsSince(rawMatchId, rawSince, options = {}) {
   const since = parseSince(rawSince);
+  const before = parseOptionalPositiveInt(
+    options.before !== undefined ? String(options.before) : undefined,
+    'before'
+  );
+  const limit =
+    parseOptionalPositiveInt(
+      options.limit !== undefined ? String(options.limit) : undefined,
+      'limit',
+      MAX_BALLS_LIMIT
+    ) ?? DEFAULT_BALLS_LIMIT;
+  const cycleOnly = parseOptionalBoolean(options.cycleOnly, 'cycleOnly', true);
   const matchId = normalizeMatchId(rawMatchId);
 
   if (!matchId) {
     throw new AppError(404, 'Match not found');
   }
 
-  const match = await Match.findOne({ matchId }).select('_id').lean();
+  const match = await Match.findOne({ matchId })
+    .select('_id cycleStartSeq')
+    .lean();
   if (!match) {
     throw new AppError(404, 'Match not found');
   }
 
-  const balls = await Ball.find({
-    match: match._id,
-    seq: { $gt: since },
-  })
-    .sort({ seq: 1 })
-    .select('-__v')
-    .lean();
+  const cycleStartSeq = Number.isInteger(match.cycleStartSeq)
+    ? match.cycleStartSeq
+    : 0;
+  const effectiveMinSeq = cycleOnly ? cycleStartSeq : 0;
 
-  return { balls };
+  let balls;
+  let hasMore = false;
+  let nextBefore = null;
+  let nextSince = null;
+
+  if (before !== null) {
+    // Cursor pagination backwards: fetch the newest `limit` deliveries strictly before `before`.
+    const lowerBound = Math.max(effectiveMinSeq, since);
+    if (before <= lowerBound + 1) {
+      balls = [];
+    } else {
+      const docs = await Ball.find({
+        match: match._id,
+        seq: { $gt: lowerBound, $lt: before },
+      })
+        .sort({ seq: -1 })
+        .limit(limit + 1)
+        .select('-__v')
+        .lean();
+
+      hasMore = docs.length > limit;
+      const pageDocs = hasMore ? docs.slice(0, limit) : docs;
+      balls = pageDocs.reverse();
+      nextBefore = hasMore && balls.length > 0 ? balls[0].seq : null;
+    }
+  } else if (since === 0) {
+    // Initial load: fetch only the latest `limit` deliveries in the active cycle (or all cycles if cycleOnly=false).
+    const docs = await Ball.find({
+      match: match._id,
+      seq: { $gt: effectiveMinSeq },
+    })
+      .sort({ seq: -1 })
+      .limit(limit + 1)
+      .select('-__v')
+      .lean();
+
+    hasMore = docs.length > limit;
+    const pageDocs = hasMore ? docs.slice(0, limit) : docs;
+    balls = pageDocs.reverse();
+    nextBefore = hasMore && balls.length > 0 ? balls[0].seq : null;
+  } else {
+    // Incremental catch-up forward from `since`, bounded to `limit` and clamped to current cycle when cycleOnly=true.
+    const lowerBound = Math.max(since, effectiveMinSeq);
+    const docs = await Ball.find({
+      match: match._id,
+      seq: { $gt: lowerBound },
+    })
+      .sort({ seq: 1 })
+      .limit(limit + 1)
+      .select('-__v')
+      .lean();
+
+    hasMore = docs.length > limit;
+    balls = hasMore ? docs.slice(0, limit) : docs;
+    nextSince = hasMore && balls.length > 0 ? balls[balls.length - 1].seq : null;
+  }
+
+  return {
+    balls,
+    hasMore,
+    nextBefore,
+    nextSince,
+    cycleStartSeq,
+  };
 }

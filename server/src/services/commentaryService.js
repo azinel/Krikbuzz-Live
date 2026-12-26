@@ -7,8 +7,9 @@ import {
 
 const MAX_COMMENTARY_LENGTH = 300;
 const MAX_TRACKED_KEYS = 5000;
-export const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 30_000;
-const MAX_RETRY_AFTER_MS = 120_000;
+export const DEFAULT_MAX_ATTEMPTS = 3;
+export const DEFAULT_RETRY_BASE_MS = 2000;
+const MAX_RETRY_DELAY_MS = 30_000;
 
 const SYSTEM_INSTRUCTION = [
   'You are a concise, energetic live cricket commentator for Krikbuzz Live.',
@@ -20,10 +21,14 @@ const SYSTEM_INSTRUCTION = [
   '- Respond ONLY with valid JSON: {"commentary": "..."} (maximum 240 characters).',
 ].join('\n');
 
+// Per-ball state guarantees:
+// - At most one successful commentary result per (matchId, seq).
+// - Bounded controlled retries on transient provider/format failures.
+// - No per-match lock or cooldown that blocks or skips subsequent deliveries.
 const inFlightKeys = new Set();
-const inFlightMatches = new Set();
 const completedKeys = new Set();
-const cooldownUntilByMatch = new Map();
+const attemptCounts = new Map();
+const retryTimers = new Map();
 
 let onCommentaryReady = null;
 
@@ -32,45 +37,53 @@ export function setCommentaryReadyHandler(handler) {
 }
 
 export function resetCommentaryCache() {
+  for (const timerId of retryTimers.values()) {
+    clearTimeout(timerId);
+  }
+  retryTimers.clear();
+  attemptCounts.clear();
   inFlightKeys.clear();
-  inFlightMatches.clear();
   completedKeys.clear();
-  cooldownUntilByMatch.clear();
 }
 
-function isLegalBall(ball) {
-  const type = ball?.extras?.type || 'none';
-  return type !== 'wide' && type !== 'no_ball' && type !== 'penalty';
+// Mandatory M6a: generate commentary for EVERY persisted delivery.
+export function shouldGenerateCommentary(_match, ball) {
+  return Boolean(ball && Number.isInteger(ball.seq) && ball.seq >= 1);
 }
 
-export function shouldGenerateCommentary(match, ball) {
-  if (!ball) return false;
-
-  // Always cover boundaries and wickets.
-  if (ball.runs === 4 || ball.runs === 6 || ball.wicket?.isWicket) {
-    return true;
-  }
-
-  // Cover over completion (only legal deliveries can complete an over).
-  if (isLegalBall(ball)) {
-    const sb = match?.scoreboard;
-    if (sb && typeof sb.balls === 'number' && typeof sb.overs === 'number') {
-      return sb.balls === 0 && sb.overs > 0;
-    }
-    return ball.ball === 6;
-  }
-
-  return false;
-}
-
-function trackCompleted(key) {
-  if (completedKeys.size >= MAX_TRACKED_KEYS) {
-    const oldest = completedKeys.values().next().value;
+function trackBounded(set, key) {
+  if (set.size >= MAX_TRACKED_KEYS) {
+    const oldest = set.values().next().value;
     if (oldest !== undefined) {
-      completedKeys.delete(oldest);
+      set.delete(oldest);
     }
   }
-  completedKeys.add(key);
+  set.add(key);
+}
+
+function clearRetryTimer(key) {
+  const timerId = retryTimers.get(key);
+  if (timerId !== undefined) {
+    clearTimeout(timerId);
+    retryTimers.delete(key);
+  }
+}
+
+function trackAttemptCount(key, nextCount) {
+  if (!attemptCounts.has(key) && attemptCounts.size >= MAX_TRACKED_KEYS) {
+    const oldest = attemptCounts.keys().next().value;
+    if (oldest !== undefined) {
+      attemptCounts.delete(oldest);
+    }
+  }
+  attemptCounts.set(key, nextCount);
+}
+
+function computeRetryDelayMs(attempt, options = {}, providerRetryAfterMs = 0) {
+  const baseMs = options.retryBaseMs ?? DEFAULT_RETRY_BASE_MS;
+  const maxDelayMs = options.maxRetryDelayMs ?? MAX_RETRY_DELAY_MS;
+  const exponentialMs = baseMs * 2 ** Math.max(0, attempt - 1);
+  return Math.min(maxDelayMs, Math.max(exponentialMs, providerRetryAfterMs || 0));
 }
 
 function buildBallFacts(match, ball) {
@@ -124,6 +137,39 @@ function notifyCommentaryReady(matchId, seq, commentary) {
   }
 }
 
+function scheduleControlledRetry({
+  key,
+  match,
+  ball,
+  attempt,
+  maxAttempts,
+  delayMs,
+  options,
+}) {
+  if (completedKeys.has(key) || retryTimers.has(key)) {
+    return;
+  }
+
+  logAiEvent('info', 'commentary_retry_scheduled', {
+    matchId: match.matchId,
+    seq: ball.seq,
+    attempt,
+    maxAttempts,
+    delayMs,
+  });
+
+  const timerId = setTimeout(() => {
+    retryTimers.delete(key);
+    void generateBallCommentary(match, ball, options);
+  }, delayMs);
+
+  // Do not hold the Node process open during graceful shutdown for background retries.
+  if (typeof timerId.unref === 'function') {
+    timerId.unref();
+  }
+  retryTimers.set(key, timerId);
+}
+
 export async function generateBallCommentary(match, ball, options = {}) {
   const seq = ball?.seq;
   const matchId =
@@ -133,28 +179,33 @@ export async function generateBallCommentary(match, ball, options = {}) {
     return null;
   }
 
-  // Skip ordinary deliveries early to avoid unnecessary Gemini calls.
-  if (!shouldGenerateCommentary(match, ball)) {
-    return null;
-  }
-
-  const now = options.nowMs ?? Date.now();
-  const cooldownUntil = cooldownUntilByMatch.get(matchId) || 0;
-  if (now < cooldownUntil) {
-    return null;
-  }
-
   const key = `${matchId}:${seq}`;
-  if (
-    inFlightKeys.has(key) ||
-    completedKeys.has(key) ||
-    inFlightMatches.has(matchId)
-  ) {
+  if (inFlightKeys.has(key) || completedKeys.has(key)) {
     return null;
   }
 
+  const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
+  const currentAttempt = (attemptCounts.get(key) || 0) + 1;
+  if (currentAttempt > maxAttempts) {
+    return null;
+  }
+
+  const apiKey = (options.apiKey ?? process.env.GEMINI_API_KEY)?.trim() || '';
+  if (!apiKey) {
+    logAiEvent('error', 'commentary_not_configured', {
+      apiKeyConfigured: false,
+      matchId,
+      seq,
+    });
+    return null;
+  }
+
+  clearRetryTimer(key);
   inFlightKeys.add(key);
-  inFlightMatches.add(matchId);
+  trackAttemptCount(key, currentAttempt);
+
+  let shouldRetry = false;
+  let retryDelayMs = 0;
 
   try {
     const resolvedMatch =
@@ -186,39 +237,69 @@ export async function generateBallCommentary(match, ball, options = {}) {
       logAiEvent('error', 'commentary_invalid_response', {
         matchId,
         seq,
+        attempt: currentAttempt,
         reason: 'malformed_commentary',
       });
+      shouldRetry = currentAttempt < maxAttempts;
+      retryDelayMs = computeRetryDelayMs(currentAttempt, options);
       return null;
     }
 
-    trackCompleted(key);
+    if (completedKeys.has(key)) {
+      return null;
+    }
+
+    clearRetryTimer(key);
+    trackBounded(completedKeys, key);
+    attemptCounts.delete(key);
     notifyCommentaryReady(matchId, seq, commentary);
     return { seq, commentary };
   } catch (error) {
-    if (error?.providerHttpStatus === 429) {
-      const baseCooldown = options.cooldownMs ?? DEFAULT_RATE_LIMIT_COOLDOWN_MS;
-      const cooldownMs = Math.min(
-        MAX_RETRY_AFTER_MS,
-        Math.max(baseCooldown, error.retryAfterMs || 0)
+    const httpStatus = error?.providerHttpStatus ?? null;
+    const retryable =
+      httpStatus === null ||
+      httpStatus === 408 ||
+      httpStatus === 429 ||
+      httpStatus >= 500;
+
+    logAiEvent('error', 'commentary_generation_failed', {
+      matchId,
+      seq,
+      attempt: currentAttempt,
+      maxAttempts,
+      statusCode: error?.statusCode,
+      ...(httpStatus ? { providerHttpStatus: httpStatus } : {}),
+    });
+
+    if (retryable && currentAttempt < maxAttempts) {
+      shouldRetry = true;
+      retryDelayMs = computeRetryDelayMs(
+        currentAttempt,
+        options,
+        error?.retryAfterMs || 0
       );
-      cooldownUntilByMatch.set(matchId, (options.nowMs ?? Date.now()) + cooldownMs);
-      logAiEvent('info', 'commentary_rate_limit_cooldown', {
+    } else if (currentAttempt >= maxAttempts) {
+      attemptCounts.delete(key);
+      logAiEvent('error', 'commentary_retries_exhausted', {
         matchId,
         seq,
-        cooldownMs,
-      });
-    } else {
-      // Non-fatal: never interrupt ball persistence or live delivery.
-      logAiEvent('error', 'commentary_generation_skipped', {
-        matchId,
-        seq,
-        statusCode: error?.statusCode,
+        attempts: currentAttempt,
       });
     }
     return null;
   } finally {
     inFlightKeys.delete(key);
-    inFlightMatches.delete(matchId);
+    if (shouldRetry && !completedKeys.has(key)) {
+      scheduleControlledRetry({
+        key,
+        match: { ...match, matchId },
+        ball,
+        attempt: currentAttempt + 1,
+        maxAttempts,
+        delayMs: retryDelayMs,
+        options,
+      });
+    }
   }
 }
 

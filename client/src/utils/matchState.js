@@ -39,38 +39,178 @@ export function formatBallLocation(ball) {
   return `${ball?.over ?? 0}.${ball?.ball ?? 1}`;
 }
 
-export function mergeBallList(existingBalls, incomingBall) {
+export const INITIAL_BALLS_LIMIT = 100;
+export const OLDER_BALLS_PAGE_SIZE = 50;
+export const MAX_BALLS_IN_STATE = 300;
+export const MAX_CHATS_IN_STATE = 200;
+export const MAX_COMMENTARY_IN_STATE = 300;
+export const MAX_SUMMARIES_IN_STATE = 20;
+export const MAX_PREDICTIONS_IN_STATE = 50;
+export const MAX_ASK_HISTORY = 20;
+
+export function mergeBallList(
+  existingBalls,
+  incomingBall,
+  maxItems = MAX_BALLS_IN_STATE
+) {
   if (!incomingBall || !Number.isInteger(incomingBall.seq)) {
     return existingBalls;
   }
 
-  const exists = existingBalls.some((b) => b.seq === incomingBall.seq);
-  if (exists) {
+  const len = existingBalls.length;
+
+  // Fast path: append when strictly newer than the tail without scanning the whole array.
+  if (len === 0) {
+    return [incomingBall];
+  }
+
+  const lastSeq = existingBalls[len - 1].seq;
+  if (incomingBall.seq > lastSeq) {
+    const next = [...existingBalls, incomingBall];
+    return maxItems > 0 && next.length > maxItems ? next.slice(-maxItems) : next;
+  }
+
+  if (incomingBall.seq === lastSeq) {
     return existingBalls;
   }
 
-  // Fast path: append when strictly newer than the tail.
-  if (
-    existingBalls.length === 0 ||
-    incomingBall.seq > existingBalls[existingBalls.length - 1].seq
-  ) {
-    return [...existingBalls, incomingBall];
+  // Out-of-order delivery: deduplicate and keep ascending seq order.
+  if (existingBalls.some((b) => b.seq === incomingBall.seq)) {
+    return existingBalls;
   }
 
   const next = [...existingBalls, incomingBall];
   next.sort((a, b) => a.seq - b.seq);
-  return next;
+  return maxItems > 0 && next.length > maxItems ? next.slice(-maxItems) : next;
 }
 
-export function mergeInitialBalls(existingBalls, fetchedBalls) {
+export function mergeInitialBalls(
+  existingBalls,
+  fetchedBalls,
+  maxItems = MAX_BALLS_IN_STATE
+) {
   if (!Array.isArray(fetchedBalls) || fetchedBalls.length === 0) {
-    return existingBalls;
+    return maxItems > 0 && existingBalls.length > maxItems
+      ? existingBalls.slice(-maxItems)
+      : existingBalls;
   }
-  let merged = existingBalls;
+
+  // O(N) Map-based deduplication instead of repeated O(N) scans.
+  const bySeq = new Map();
+  let changed = false;
+
+  if (Array.isArray(existingBalls)) {
+    for (const ball of existingBalls) {
+      if (ball && Number.isInteger(ball.seq) && !bySeq.has(ball.seq)) {
+        bySeq.set(ball.seq, ball);
+      }
+    }
+  }
+
   for (const ball of fetchedBalls) {
-    merged = mergeBallList(merged, ball);
+    if (ball && Number.isInteger(ball.seq) && !bySeq.has(ball.seq)) {
+      bySeq.set(ball.seq, ball);
+      changed = true;
+    }
   }
-  return merged;
+
+  if (!changed && Array.isArray(existingBalls)) {
+    return maxItems > 0 && existingBalls.length > maxItems
+      ? existingBalls.slice(-maxItems)
+      : existingBalls;
+  }
+
+  const merged = Array.from(bySeq.values());
+  merged.sort((a, b) => a.seq - b.seq);
+  return maxItems > 0 && merged.length > maxItems
+    ? merged.slice(-maxItems)
+    : merged;
+}
+
+export function prependOlderBalls(
+  existingBalls,
+  olderBalls,
+  maxItems = MAX_BALLS_IN_STATE
+) {
+  return mergeInitialBalls(existingBalls, olderBalls, maxItems);
+}
+
+export function resolveBackwardPaginationState(
+  currentState,
+  response,
+  { mode = 'forward' } = {}
+) {
+  const safeCurrent = {
+    hasMore: Boolean(currentState?.hasMore),
+    nextBefore: currentState?.nextBefore ?? null,
+  };
+
+  // Forward `since` catch-up responses must never overwrite backward-pagination state.
+  if (mode !== 'initial' && mode !== 'backward') {
+    return safeCurrent;
+  }
+
+  return {
+    hasMore: Boolean(response?.hasMore),
+    nextBefore: response?.nextBefore ?? null,
+  };
+}
+
+export function applyOlderBallsResult({
+  requestMatchId,
+  activeMatchId,
+  aborted = false,
+  currentBalls = [],
+  currentPagination = { hasMore: false, nextBefore: null },
+  data = null,
+  maxItems = MAX_BALLS_IN_STATE,
+}) {
+  if (aborted || !requestMatchId || requestMatchId !== activeMatchId) {
+    return {
+      applied: false,
+      balls: currentBalls,
+      pagination: currentPagination,
+    };
+  }
+
+  const older = Array.isArray(data?.balls) ? data.balls : [];
+  const balls =
+    older.length > 0
+      ? prependOlderBalls(currentBalls, older, maxItems)
+      : currentBalls;
+  const pagination = resolveBackwardPaginationState(currentPagination, data, {
+    mode: 'backward',
+  });
+
+  return {
+    applied: true,
+    balls,
+    pagination,
+  };
+}
+
+export function pruneCommentaryMap(
+  commentaryMap,
+  maxEntries = MAX_COMMENTARY_IN_STATE
+) {
+  if (!commentaryMap || typeof commentaryMap !== 'object') {
+    return {};
+  }
+  const keys = Object.keys(commentaryMap);
+  if (maxEntries <= 0 || keys.length <= maxEntries) {
+    return commentaryMap;
+  }
+  const numericKeys = keys
+    .map((k) => Number(k))
+    .filter((n) => Number.isInteger(n))
+    .sort((a, b) => b - a)
+    .slice(0, maxEntries);
+
+  const next = {};
+  for (const seq of numericKeys) {
+    next[seq] = commentaryMap[seq];
+  }
+  return next;
 }
 
 export function getHighestSeq(balls) {
@@ -78,17 +218,26 @@ export function getHighestSeq(balls) {
   return balls[balls.length - 1].seq || 0;
 }
 
-export function mergeChatList(existingChats, incomingChat) {
+export function mergeChatList(
+  existingChats,
+  incomingChat,
+  maxItems = MAX_CHATS_IN_STATE
+) {
   if (!incomingChat || !incomingChat.id) {
     return existingChats;
   }
   if (existingChats.some((c) => c.id === incomingChat.id)) {
     return existingChats;
   }
-  return [...existingChats, incomingChat];
+  const next = [...existingChats, incomingChat];
+  return maxItems > 0 && next.length > maxItems ? next.slice(-maxItems) : next;
 }
 
-export function mergeInningsSummaries(existingSummaries, incomingSummary) {
+export function mergeInningsSummaries(
+  existingSummaries,
+  incomingSummary,
+  maxItems = MAX_SUMMARIES_IN_STATE
+) {
   if (
     !incomingSummary ||
     typeof incomingSummary !== 'object' ||
@@ -118,7 +267,12 @@ export function mergeInningsSummaries(existingSummaries, incomingSummary) {
   next.sort(
     (a, b) => b.cycleStartSeq - a.cycleStartSeq || a.innings - b.innings
   );
-  return next;
+  return maxItems > 0 && next.length > maxItems ? next.slice(0, maxItems) : next;
+}
+
+export function boundedPrepend(list, item, maxItems) {
+  const next = [item, ...(Array.isArray(list) ? list : [])];
+  return maxItems > 0 && next.length > maxItems ? next.slice(0, maxItems) : next;
 }
 
 export function getSummaryFailureMessage(failureReason) {
