@@ -8,8 +8,8 @@ import {
 import { detectCompletedInnings } from './inningsSummaryService.js';
 
 export const DEMO_MATCH_ID = 'demo';
-export const DEFAULT_INTERVAL_MS = 30_000;
-export const DEFAULT_OVER_BREAK_MS = 90_000;
+export const DEFAULT_INTERVAL_MS = 2500;
+export const DEFAULT_OVER_BREAK_MS = 0;
 const DEFAULT_LEASE_RENEW_MS = 4_000;
 const DEFAULT_DEMO_OVERS = 5;
 
@@ -533,13 +533,15 @@ export function getNextDeliveryDelayMs(match, lastBall, options = {}) {
 
   const sb = match.scoreboard || {};
   // Check isLegalDelivery so a wide/no-ball bowled at the start of the new over
-  // (where overs > 0 && balls === 0 still holds) never triggers a second 90s break.
+  // (where overs > 0 && balls === 0 still holds) never triggers a second over break.
   const completedOverBreak =
     isLegalDelivery(lastBall) &&
     (sb.overs || 0) > 0 &&
     (sb.balls || 0) === 0;
 
-  const requiredDelayMs = completedOverBreak ? overBreakMs : intervalMs;
+  const requiredDelayMs = completedOverBreak
+    ? Math.max(intervalMs, overBreakMs)
+    : intervalMs;
   const lastTs = lastBall.timestamp
     ? new Date(lastBall.timestamp).getTime()
     : 0;

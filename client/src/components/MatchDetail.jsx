@@ -205,6 +205,7 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
           api.getMatch(matchId, { signal: controller.signal }),
           api.getMatchBalls(matchId, 0, {
             limit: INITIAL_BALLS_LIMIT,
+            cycleOnly: true,
             signal: controller.signal,
           }),
           api.getInningsSummaries(matchId, { signal: controller.signal }).catch(() => null),
@@ -295,6 +296,7 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
             api.getMatch(matchId, { signal: controller.signal }),
             api.getMatchBalls(matchId, catchupSince, {
               limit: INITIAL_BALLS_LIMIT,
+              cycleOnly: true,
               signal: controller.signal,
             }),
           ]);
@@ -358,6 +360,7 @@ export default function MatchDetail({ matchId, isOnline = true, onBack, onOpenAu
       const data = await api.getMatchBalls(requestMatchId, 0, {
         before: nextBeforeSeq,
         limit: OLDER_BALLS_PAGE_SIZE,
+        cycleOnly: true,
         signal: controller.signal,
       });
       const result = applyOlderBallsResult({

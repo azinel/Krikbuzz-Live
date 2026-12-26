@@ -17,12 +17,13 @@ import {
   stopSimulator,
 } from '../src/services/simulatorService.js';
 
-test('Simulator timing defaults are 30s delivery interval and 90s over break', () => {
-  assert.equal(DEFAULT_INTERVAL_MS, 30_000);
-  assert.equal(DEFAULT_OVER_BREAK_MS, 90_000);
+test('Simulator timing defaults are 2.5s delivery interval (<=3s) with no over break', () => {
+  assert.equal(DEFAULT_INTERVAL_MS, 2500);
+  assert.ok(DEFAULT_INTERVAL_MS <= 3000);
+  assert.equal(DEFAULT_OVER_BREAK_MS, 0);
 });
 
-test('getNextDeliveryDelayMs enforces 30s mid-over, single 90s break after completed over, and no double break on wide at new over start', () => {
+test('getNextDeliveryDelayMs enforces 2.5s cadence across mid-over and completed overs, with optional overBreakMs override', () => {
   const t0 = 1_700_000_000_000;
 
   // No previous ball -> immediate
@@ -31,36 +32,37 @@ test('getNextDeliveryDelayMs enforces 30s mid-over, single 90s break after compl
     0
   );
 
-  // Mid-over legal delivery -> 30s
+  // Mid-over legal delivery -> 2.5s
   const midMatch = { status: 'live', currentInnings: 1, cycleStartSeq: 0, scoreboard: { overs: 0, balls: 3 } };
   const midBall = { seq: 3, innings: 1, extras: { type: 'none' }, timestamp: new Date(t0) };
-  assert.equal(getNextDeliveryDelayMs(midMatch, midBall, { nowMs: t0 }), 30_000);
-  assert.equal(getNextDeliveryDelayMs(midMatch, midBall, { nowMs: t0 + 12_000 }), 18_000);
-  assert.equal(getNextDeliveryDelayMs(midMatch, midBall, { nowMs: t0 + 30_000 }), 0);
+  assert.equal(getNextDeliveryDelayMs(midMatch, midBall, { nowMs: t0 }), 2500);
+  assert.equal(getNextDeliveryDelayMs(midMatch, midBall, { nowMs: t0 + 1000 }), 1500);
+  assert.equal(getNextDeliveryDelayMs(midMatch, midBall, { nowMs: t0 + 2500 }), 0);
 
-  // Wide on ball 0.0 -> 30s (NOT 90s)
+  // Wide on ball 0.0 -> 2.5s
   const startMatch = { status: 'live', currentInnings: 1, cycleStartSeq: 0, scoreboard: { overs: 0, balls: 0 } };
   const firstWide = { seq: 1, innings: 1, extras: { type: 'wide' }, timestamp: new Date(t0) };
-  assert.equal(getNextDeliveryDelayMs(startMatch, firstWide, { nowMs: t0 }), 30_000);
+  assert.equal(getNextDeliveryDelayMs(startMatch, firstWide, { nowMs: t0 }), 2500);
 
-  // 6th legal ball completing over 1 -> 90s break
+  // 6th legal ball completing over 1 -> default 2.5s (no 90s over break)
   const overDoneMatch = { status: 'live', currentInnings: 1, cycleStartSeq: 0, scoreboard: { overs: 1, balls: 0 } };
   const legalBall6 = { seq: 6, innings: 1, extras: { type: 'none' }, timestamp: new Date(t0) };
-  assert.equal(getNextDeliveryDelayMs(overDoneMatch, legalBall6, { nowMs: t0 }), 90_000);
-  assert.equal(getNextDeliveryDelayMs(overDoneMatch, legalBall6, { nowMs: t0 + 40_000 }), 50_000);
-  assert.equal(getNextDeliveryDelayMs(overDoneMatch, legalBall6, { nowMs: t0 + 90_000 }), 0);
+  assert.equal(getNextDeliveryDelayMs(overDoneMatch, legalBall6, { nowMs: t0 }), 2500);
+  assert.equal(getNextDeliveryDelayMs(overDoneMatch, legalBall6, { nowMs: t0 + 1500 }), 1000);
+  assert.equal(getNextDeliveryDelayMs(overDoneMatch, legalBall6, { nowMs: t0 + 2500 }), 0);
 
-  // Wide immediately after the 90s over break (overs: 1, balls: 0, illegal delivery) -> 30s, NOT a second 90s break!
-  const wideAfterBreak = { seq: 7, innings: 1, extras: { type: 'wide' }, timestamp: new Date(t0 + 90_000) };
-  assert.equal(getNextDeliveryDelayMs(overDoneMatch, wideAfterBreak, { nowMs: t0 + 90_000 }), 30_000);
+  // Explicit overBreakMs override still works without double-breaking on a wide at new over start.
+  assert.equal(getNextDeliveryDelayMs(overDoneMatch, legalBall6, { nowMs: t0, intervalMs: 2500, overBreakMs: 10_000 }), 10_000);
+  const wideAfterBreak = { seq: 7, innings: 1, extras: { type: 'wide' }, timestamp: new Date(t0 + 10_000) };
+  assert.equal(getNextDeliveryDelayMs(overDoneMatch, wideAfterBreak, { nowMs: t0 + 10_000, intervalMs: 2500, overBreakMs: 10_000 }), 2500);
 
   // Innings 2 just started (status live, currentInnings 2, lastBall from innings 1) -> immediate
   const inn2Start = { status: 'live', currentInnings: 2, cycleStartSeq: 0, scoreboard: { overs: 0, balls: 0 } };
-  assert.equal(getNextDeliveryDelayMs(inn2Start, legalBall6, { nowMs: t0 + 90_000 }), 0);
+  assert.equal(getNextDeliveryDelayMs(inn2Start, legalBall6, { nowMs: t0 + 2500 }), 0);
 
   // New cycle just started (lastBall.seq <= cycleStartSeq) -> immediate
   const cycle2Start = { status: 'live', currentInnings: 1, cycleStartSeq: 6, scoreboard: { overs: 0, balls: 0 } };
-  assert.equal(getNextDeliveryDelayMs(cycle2Start, legalBall6, { nowMs: t0 + 90_000 }), 0);
+  assert.equal(getNextDeliveryDelayMs(cycle2Start, legalBall6, { nowMs: t0 + 2500 }), 0);
 });
 
 test('startSimulator prevents duplicate timers and respects persisted over-break across restart and leader changes', async () => {

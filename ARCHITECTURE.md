@@ -20,7 +20,7 @@ flowchart TB
     subgraph ServerLayer["Backend Instance (Node.js + Express)"]
         App["app.js (CORS, JSON, Routes, Error Handler)"]
         WS["wsServer.js (/ws Auth, Chunked Replay, Broadcast)"]
-        Sim["simulatorService.js (30s ball / 90s over break)"]
+        Sim["simulatorService.js (2.5s ball cadence)"]
         Pred["predictionService.js"]
         Chat["chatService.js + moderationService.js"]
         Comm["commentaryService.js"]
@@ -161,8 +161,8 @@ Historical `Ball` documents are **never deleted** on cycle rollover.
 ### Match Lifecycle & Timing (`server/src/services/simulatorService.js`)
 
 - **Seed:** `matchId: 'demo'`, `Krikbuzz Live Demo T20`, `India (IND)` vs `Australia (AUS)`, `totalOvers: 5`.
-- **Delivery cadence:** `DEFAULT_INTERVAL_MS = 30_000` (30 s).
-- **Over break:** `DEFAULT_OVER_BREAK_MS = 90_000` (90 s), applied only when `isLegalDelivery(lastBall) && scoreboard.overs > 0 && scoreboard.balls === 0` so an extra at the start of a new over never triggers a second 90 s pause.
+- **Delivery cadence:** `DEFAULT_INTERVAL_MS = 2500` (2.5 s, ≤ 3 s).
+- **Over break:** `DEFAULT_OVER_BREAK_MS = 0` (no over break by default). When an optional positive `overBreakMs` override is provided, it applies only when `isLegalDelivery(lastBall) && scoreboard.overs > 0 && scoreboard.balls === 0` so an extra at the start of a new over never triggers a second break; `getNextDeliveryDelayMs` uses `Math.max(intervalMs, overBreakMs)` on completed overs so default `overBreakMs = 0` preserves the 2.5 s cadence.
 - **State transitions:**
   - `live` (innings 1) → `innings_break` when all out (`wickets >= 10`) or `overs >= totalOvers` (`target = runs + 1`).
   - `innings_break` → `live` (innings 2) with teams swapped and innings counters reset.
@@ -268,7 +268,7 @@ When `REDIS_URL` is configured, each backend instance runs dedicated Redis clien
   - `krikbuzz:events:innings_summary`
   - `krikbuzz:events:wicket`
 - **Origin suppression & deduplication:** Events include origin `instanceId` and `eventId`. Receiving instances ignore their own events and track up to `5000` seen event IDs and delivery keys (`MAX_SEEN_EVENT_IDS`, `MAX_SEEN_DELIVERY_KEYS`).
-- **Simulator leader lease:** Key `krikbuzz:sim:leader:<matchId>` with TTL `DEFAULT_LEADER_LEASE_MS = 10_000` ms, renewed every `DEFAULT_LEASE_RENEW_MS = 4_000` ms (or `clamp(floor(intervalMs/2), 20, 4000)`). Only the lease holder advances deliveries.
+- **Simulator leader lease:** Key `krikbuzz:sim:leader:<matchId>` with TTL `DEFAULT_LEADER_LEASE_MS = 10_000` ms, renewed every `min(4000, max(20, floor(intervalMs / 2)))` ms (`1250` ms at the default `2500` ms cadence). Only the lease holder advances deliveries.
 - **Disconnection behavior:** Reconnects with capped backoff (`MAX_RECONNECT_DELAY_MS = 5000`). If Redis is absent or disconnected, single-instance local delivery continues without corrupting MongoDB, and `multiInstanceReady` accurately reports `false`.
 
 ---
@@ -386,7 +386,7 @@ flowchart TD
 
 ### REST Ball Pagination (`server/src/services/matchService.js`)
 
-- `GET /api/matches/:id/balls` supports `since`, `before`, `limit` (`DEFAULT_BALLS_LIMIT = 100`, `MAX_BALLS_LIMIT = 200`), and `cycleOnly` (defaults to `true`).
+- `GET /api/matches/:id/balls` supports `since`, `before`, `limit` (`DEFAULT_BALLS_LIMIT = 100`, `MAX_BALLS_LIMIT = 200`), and `cycleOnly` (defaults to `false`, so `since=N` replays across all cycles). Pass `cycleOnly=true` explicitly to clamp queries to `cycleStartSeq` (used by `MatchDetail.jsx` for the active-cycle match feed).
 - Returns `{ balls, hasMore, nextBefore, nextSince, cycleStartSeq }` in ascending `seq` order.
 
 ### Bounded Frontend State (`client/src/utils/matchState.js`)
@@ -415,8 +415,8 @@ flowchart TD
 
 1. **In-memory rate limiting & moderation cooldown:** Chat rate limits (`5` / `10s`) and Gemini `429` moderation cooldowns are per-process and not shared across instances via Redis.
 2. **Ephemeral AI commentary:** Commentary is not persisted in MongoDB; retry queues live in memory and are lost on restart or leader failover.
-3. **REST `cycleOnly=true` default:** Older-cycle browsing via REST requires explicitly passing `cycleOnly=false` (WebSocket replay already crosses cycle boundaries automatically).
+3. **Cross-cycle REST replay pagination:** `GET /api/matches/:id/balls?since=N` defaults to `cycleOnly=false` and bounds each response to `limit` (max `200`), returning `hasMore` and `nextSince` so callers page through large gaps cleanly. `MatchDetail.jsx` explicitly passes `cycleOnly: true`.
 4. **Ask the Match context window:** Answers are grounded in match metadata, current-cycle aggregates, and the last `24` balls only.
-5. **WebSocket `liveBuffer` drain nuance:** If `liveBuffer` fills during a slow replay, oldest buffered live entries could theoretically hit `MAX_LIVE_BUFFER_MESSAGES = 1000`, though normal simulator pacing (`30s`/ball) makes this unreachable in typical play.
+5. **WebSocket `liveBuffer` drain nuance:** If `liveBuffer` fills during a slow replay, oldest buffered live entries could theoretically hit `MAX_LIVE_BUFFER_MESSAGES = 1000`, though normal simulator pacing (`2.5s`/ball) makes this unlikely in typical play.
 6. **Minor frontend state polish:** `BallFeed` does not reset its local `visibleLimit` on match switch, and `syncMatch` lacks an abort guard on rapid match navigation.
 7. **Simulated match data:** No external live cricket data provider is connected.

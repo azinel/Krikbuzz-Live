@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { api } from '../src/services/api.js';
 import {
   INITIAL_BALLS_LIMIT,
   MAX_BALLS_IN_STATE,
@@ -345,4 +347,40 @@ test('applyOlderBallsResult ignores stale Load Older responses after switching m
   assert.equal(validResult.applied, true);
   assert.deepEqual(validResult.balls.map((b) => b.seq), [499, 500, 501, 502]);
   assert.deepEqual(validResult.pagination, { hasMore: true, nextBefore: 499 });
+});
+
+test('api.getMatchBalls forwards explicit cycleOnly and MatchDetail requests cycle-only history explicitly', async () => {
+  const origFetch = globalThis.fetch;
+  const requestedUrls = [];
+  globalThis.fetch = async (url) => {
+    requestedUrls.push(String(url));
+    return {
+      ok: true,
+      headers: { get: () => 'application/json' },
+      async json() {
+        return { balls: [], hasMore: false, nextBefore: null, nextSince: null, cycleStartSeq: 0 };
+      },
+    };
+  };
+
+  try {
+    await api.getMatchBalls('demo', 25, { limit: 50 });
+    await api.getMatchBalls('demo', 0, { limit: 100, cycleOnly: true });
+    await api.getMatchBalls('demo', 0, { before: 101, limit: 50, cycleOnly: true });
+
+    assert.equal(requestedUrls[0], '/api/matches/demo/balls?since=25&limit=50');
+    assert.equal(requestedUrls[1], '/api/matches/demo/balls?since=0&limit=100&cycleOnly=true');
+    assert.equal(requestedUrls[2], '/api/matches/demo/balls?since=0&before=101&limit=50&cycleOnly=true');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  const matchDetailSrc = fs.readFileSync(
+    new URL('../src/components/MatchDetail.jsx', import.meta.url),
+    'utf8'
+  );
+  const callCount = (matchDetailSrc.match(/api\.getMatchBalls\(/g) || []).length;
+  const explicitCount = (matchDetailSrc.match(/cycleOnly:\s*true/g) || []).length;
+  assert.equal(callCount, 3);
+  assert.equal(explicitCount, 3);
 });

@@ -93,7 +93,7 @@ function filterBallsByQuery(allBalls, filter) {
   });
 }
 
-test('getMatchBallsSince filters by cycleStartSeq, returns latest bounded page, and paginates backwards via before cursor', async () => {
+test('getMatchBallsSince defaults to cross-cycle replay, supports pagination and before cursor, and honors explicit cycleOnly=true', async () => {
   const origMatchFindOne = Match.findOne;
   const origBallFind = Ball.find;
 
@@ -118,20 +118,44 @@ test('getMatchBallsSince filters by cycleStartSeq, returns latest bounded page, 
   };
 
   try {
-    // 1. Initial load: default limit (100), current cycle only (> 1000)
-    const initial = await getMatchBallsSince('ind-vs-aus', '0');
+    // 1. Default initial load (since=0, no cycleOnly): latest 100 across all cycles
+    const defaultInitial = await getMatchBallsSince('ind-vs-aus', '0');
+    assert.equal(defaultInitial.balls.length, DEFAULT_BALLS_LIMIT);
+    assert.equal(defaultInitial.balls[0].seq, 1151);
+    assert.equal(defaultInitial.balls[defaultInitial.balls.length - 1].seq, 1250);
+    assert.equal(defaultInitial.hasMore, true);
+    assert.equal(defaultInitial.nextBefore, 1151);
+    assert.equal(defaultInitial.cycleStartSeq, 1000);
+    assert.deepEqual(capturedQueries[0].seq, { $gt: 0 });
+
+    // 2. Default incremental catch-up (since=50, no cycleOnly): returns balls across cycles (> 50) in ascending order
+    const crossCycleCatchup = await getMatchBallsSince('ind-vs-aus', '50', {
+      limit: '80',
+    });
+    assert.equal(crossCycleCatchup.balls.length, 80);
+    assert.equal(crossCycleCatchup.balls[0].seq, 51);
+    assert.equal(crossCycleCatchup.balls[crossCycleCatchup.balls.length - 1].seq, 130);
+    assert.equal(crossCycleCatchup.hasMore, true);
+    assert.equal(crossCycleCatchup.nextSince, 130);
+    assert.deepEqual(capturedQueries[1].seq, { $gt: 50 });
+
+    // 3. Explicit cycleOnly=true: initial load and backward pagination stay within current cycle (> 1000)
+    const initial = await getMatchBallsSince('ind-vs-aus', '0', {
+      cycleOnly: 'true',
+    });
     assert.equal(initial.balls.length, DEFAULT_BALLS_LIMIT);
     assert.equal(initial.balls[0].seq, 1151);
     assert.equal(initial.balls[initial.balls.length - 1].seq, 1250);
     assert.equal(initial.hasMore, true);
     assert.equal(initial.nextBefore, 1151);
     assert.equal(initial.cycleStartSeq, 1000);
-    assert.deepEqual(capturedQueries[0].seq, { $gt: 1000 });
+    assert.deepEqual(capturedQueries[2].seq, { $gt: 1000 });
 
-    // 2. Load older page using `before` cursor
+    // 4. Load older page using `before` cursor with explicit cycleOnly=true
     const page2 = await getMatchBallsSince('ind-vs-aus', '0', {
       before: String(initial.nextBefore),
       limit: '100',
+      cycleOnly: 'true',
     });
     assert.equal(page2.balls.length, 100);
     assert.equal(page2.balls[0].seq, 1051);
@@ -139,10 +163,11 @@ test('getMatchBallsSince filters by cycleStartSeq, returns latest bounded page, 
     assert.equal(page2.hasMore, true);
     assert.equal(page2.nextBefore, 1051);
 
-    // 3. Final page in current cycle reaches cycleStartSeq cleanly
+    // 5. Final page in current cycle reaches cycleStartSeq cleanly
     const page3 = await getMatchBallsSince('ind-vs-aus', '0', {
       before: String(page2.nextBefore),
       limit: '100',
+      cycleOnly: 'true',
     });
     assert.equal(page3.balls.length, 50);
     assert.equal(page3.balls[0].seq, 1001);
@@ -150,20 +175,20 @@ test('getMatchBallsSince filters by cycleStartSeq, returns latest bounded page, 
     assert.equal(page3.hasMore, false);
     assert.equal(page3.nextBefore, null);
 
-    // 4. Historical records remain preserved and queryable with cycleOnly=false
+    // 6. Default `before` cursor crosses into previous cycles without needing cycleOnly=false
     const historical = await getMatchBallsSince('ind-vs-aus', '0', {
       before: '1001',
       limit: '50',
-      cycleOnly: 'false',
     });
     assert.equal(historical.balls.length, 50);
     assert.equal(historical.balls[0].seq, 951);
     assert.equal(historical.balls[historical.balls.length - 1].seq, 1000);
     assert.equal(historical.hasMore, true);
 
-    // 5. Incremental catch-up clamps stale `since` to cycleStartSeq and caps to limit
+    // 7. Explicit cycleOnly=true clamps stale `since` to cycleStartSeq
     const catchup = await getMatchBallsSince('ind-vs-aus', '50', {
       limit: '80',
+      cycleOnly: 'true',
     });
     assert.equal(catchup.balls.length, 80);
     assert.equal(catchup.balls[0].seq, 1001);

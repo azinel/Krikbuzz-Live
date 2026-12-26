@@ -165,7 +165,7 @@ export async function getMatchBallsSince(rawMatchId, rawSince, options = {}) {
       'limit',
       MAX_BALLS_LIMIT
     ) ?? DEFAULT_BALLS_LIMIT;
-  const cycleOnly = parseOptionalBoolean(options.cycleOnly, 'cycleOnly', true);
+  const cycleOnly = parseOptionalBoolean(options.cycleOnly, 'cycleOnly', false);
   const matchId = normalizeMatchId(rawMatchId);
 
   if (!matchId) {
@@ -210,7 +210,7 @@ export async function getMatchBallsSince(rawMatchId, rawSince, options = {}) {
       nextBefore = hasMore && balls.length > 0 ? balls[0].seq : null;
     }
   } else if (since === 0) {
-    // Initial load: fetch only the latest `limit` deliveries in the active cycle (or all cycles if cycleOnly=false).
+    // Initial load: fetch the latest `limit` deliveries across all cycles (or active cycle only if cycleOnly=true).
     const docs = await Ball.find({
       match: match._id,
       seq: { $gt: effectiveMinSeq },
@@ -225,7 +225,7 @@ export async function getMatchBallsSince(rawMatchId, rawSince, options = {}) {
     balls = pageDocs.reverse();
     nextBefore = hasMore && balls.length > 0 ? balls[0].seq : null;
   } else {
-    // Incremental catch-up forward from `since`, bounded to `limit` and clamped to current cycle when cycleOnly=true.
+    // Incremental catch-up forward from `since` across all cycles by default (bounded to `limit`, clamped when cycleOnly=true).
     const lowerBound = Math.max(since, effectiveMinSeq);
     const docs = await Ball.find({
       match: match._id,
