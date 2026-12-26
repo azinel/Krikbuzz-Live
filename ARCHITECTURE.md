@@ -161,8 +161,9 @@ Historical `Ball` documents are **never deleted** on cycle rollover.
 ### Match Lifecycle & Timing (`server/src/services/simulatorService.js`)
 
 - **Seed:** `matchId: 'demo'`, `Krikbuzz Live Demo T20`, `India (IND)` vs `Australia (AUS)`, `totalOvers: 5`.
-- **Delivery cadence:** `DEFAULT_INTERVAL_MS = 2500` (2.5 s, ≤ 3 s).
+- **Delivery cadence:** `DEFAULT_INTERVAL_MS = 2500` (2.5 s, ≤ 3 s), scheduled against a **fixed-cadence anchor** (`state.nextDueAtMs`) so normal DB/Redis/settlement latency is absorbed within the slot rather than drifting every ball. If a tick overruns the interval, the next tick schedules at `0` ms after the in-flight tick finishes — never overlapping or duplicating sequence numbers.
 - **Over break:** `DEFAULT_OVER_BREAK_MS = 0` (no over break by default). When an optional positive `overBreakMs` override is provided, it applies only when `isLegalDelivery(lastBall) && scoreboard.overs > 0 && scoreboard.balls === 0` so an extra at the start of a new over never triggers a second break; `getNextDeliveryDelayMs` uses `Math.max(intervalMs, overBreakMs)` on completed overs so default `overBreakMs = 0` preserves the 2.5 s cadence.
+- **Fast-path tick reads & telemetry:** On steady-state leader delivery ticks, `acquireOrRenew`, `Match.findOne`, and `Ball.findOne` execute in parallel and are passed into `runSimulationStep()` (`prefetchedMatch`, `prefetchedLastBall`), skipping duplicate `Match.findOne`, `Ball.findOne`, and empty `reconcileMatchState()` scans when `lastBall.seq <= scoreboard.lastSeq`. Standby non-leader ticks and mid-interval lease-renewal wakes skip MongoDB reads completely. Structured logs include `timingMs` (`leaseMs`, `fetchMs`, `reconcileMs`, `ballWriteMs`, `matchUpdateMs`, `settleMs`, `totalTickMs`, `scheduleDelayMs`, `driftMs`).
 - **State transitions:**
   - `live` (innings 1) → `innings_break` when all out (`wickets >= 10`) or `overs >= totalOvers` (`target = runs + 1`).
   - `innings_break` → `live` (innings 2) with teams swapped and innings counters reset.

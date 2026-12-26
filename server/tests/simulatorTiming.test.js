@@ -334,3 +334,419 @@ test('stopSimulator and stopAllSimulators cancel in-flight startups without regi
     await stopAllSimulators().catch(() => {});
   }
 });
+
+test('fixed-cadence scheduling with injectable clock/timer absorbs DB latency, prevents overlap on overruns, and avoids redundant reads', async () => {
+  const origMatchFindOne = Match.findOne;
+  const origMatchFindOneAndUpdate = Match.findOneAndUpdate;
+  const origBallFindOne = Ball.findOne;
+  const origBallFind = Ball.find;
+  const origBallCreate = Ball.create;
+
+  const matchId = 'fixed-cadence-test';
+  const matchObjId = new mongoose.Types.ObjectId();
+
+  let fakeNow = 10_000;
+  let nextTimerId = 1;
+  const timers = new Map();
+  const fakeSetTimeout = (fn, delay) => {
+    const id = nextTimerId++;
+    timers.set(id, { fn, delay, runAt: fakeNow + delay });
+    return id;
+  };
+  const fakeClearTimeout = (id) => {
+    timers.delete(id);
+  };
+  const advanceNextTimer = async () => {
+    let earliest = null;
+    for (const [id, entry] of timers.entries()) {
+      if (!earliest || entry.runAt < earliest.entry.runAt) {
+        earliest = { id, entry };
+      }
+    }
+    assert.ok(earliest, 'Expected a scheduled simulator timer');
+    timers.delete(earliest.id);
+    fakeNow = earliest.entry.runAt;
+    earliest.entry.fn();
+    // Flush microtasks so the async tick completes before inspecting state.
+    for (let i = 0; i < 12; i++) {
+      await Promise.resolve();
+    }
+  };
+
+  let dbMatch = {
+    _id: matchObjId,
+    matchId,
+    title: 'Cadence Test',
+    teams: {
+      home: { name: 'India', shortName: 'IND' },
+      away: { name: 'Australia', shortName: 'AUS' },
+    },
+    status: 'live',
+    format: 'T20',
+    totalOvers: 5,
+    currentInnings: 1,
+    cycleStartSeq: 0,
+    scoreboard: {
+      battingTeam: 'IND',
+      bowlingTeam: 'AUS',
+      runs: 0,
+      wickets: 0,
+      overs: 0,
+      balls: 0,
+      target: null,
+      lastSeq: 0,
+      result: '',
+    },
+  };
+  const persistedBalls = [];
+
+  let matchFindCalls = 0;
+  let ballFindOneCalls = 0;
+  let ballFindCalls = 0;
+  let preWriteLatencyMs = 0;
+  let postWriteLatencyMs = 300;
+  let leaseCalls = 0;
+  let isLeader = false;
+
+  Match.findOne = () => ({
+    select() {
+      return {
+        async lean() {
+          matchFindCalls += 1;
+          fakeNow += preWriteLatencyMs;
+          return { ...dbMatch, scoreboard: { ...dbMatch.scoreboard } };
+        },
+      };
+    },
+  });
+  Ball.findOne = () => ({
+    sort() {
+      return {
+        select() {
+          return {
+            async lean() {
+              ballFindOneCalls += 1;
+              return persistedBalls.length > 0
+                ? { ...persistedBalls[persistedBalls.length - 1] }
+                : null;
+            },
+          };
+        },
+      };
+    },
+  });
+  Ball.find = () => {
+    ballFindCalls += 1;
+    return {
+      sort() {
+        return {
+          async lean() {
+            return [];
+          },
+        };
+      },
+    };
+  };
+  Ball.create = async (delivery) => {
+    const doc = {
+      ...delivery,
+      _id: new mongoose.Types.ObjectId(),
+      timestamp: new Date(fakeNow),
+    };
+    persistedBalls.push(doc);
+    return { ...doc, toObject: () => ({ ...doc }) };
+  };
+  Match.findOneAndUpdate = async (_filter, update) => {
+    fakeNow += postWriteLatencyMs;
+    const patch = update.$set || {};
+    dbMatch = {
+      ...dbMatch,
+      status: patch.status ?? dbMatch.status,
+      currentInnings: patch.currentInnings ?? dbMatch.currentInnings,
+      scoreboard: patch.scoreboard ?? dbMatch.scoreboard,
+    };
+    return {
+      ...dbMatch,
+      scoreboard: { ...dbMatch.scoreboard },
+      toObject: () => ({ ...dbMatch, scoreboard: { ...dbMatch.scoreboard } }),
+    };
+  };
+
+  setLeaderCoordinator({
+    acquireOrRenew: async () => {
+      leaseCalls += 1;
+      return isLeader;
+    },
+    release: async () => {},
+  });
+
+  try {
+    await startSimulator(matchId, {
+      intervalMs: 2500,
+      overBreakMs: 0,
+      leaseRenewMs: 1250,
+      nowFn: () => fakeNow,
+      setTimeoutFn: fakeSetTimeout,
+      clearTimeoutFn: fakeClearTimeout,
+    });
+    preWriteLatencyMs = 200;
+    matchFindCalls = 0;
+    ballFindOneCalls = 0;
+    ballFindCalls = 0;
+
+    // 1. Standby non-leader wake at +1250ms: MUST NOT hit MongoDB.
+    await advanceNextTimer();
+    assert.equal(leaseCalls, 1);
+    assert.equal(matchFindCalls, 0);
+    assert.equal(ballFindOneCalls, 0);
+    assert.equal(persistedBalls.length, 0);
+
+    // 2. Promote to leader: next wake at +1250ms (t=12500) acquires lease, reads DB once,
+    // skips redundant Ball.find & duplicate Ball.findOne, records Ball 1 at t=12700, finishes at t=13000.
+    isLeader = true;
+    await advanceNextTimer();
+    assert.equal(persistedBalls.length, 1);
+    assert.equal(persistedBalls[0].seq, 1);
+    assert.equal(persistedBalls[0].timestamp.getTime(), 12_700);
+    assert.equal(matchFindCalls, 1);
+    assert.equal(ballFindOneCalls, 1);
+    assert.equal(ballFindCalls, 0);
+
+    // 3. Intermediate lease-renewal wake at t=14250: renews lease with ZERO MongoDB reads!
+    matchFindCalls = 0;
+    ballFindOneCalls = 0;
+    await advanceNextTimer();
+    assert.equal(matchFindCalls, 0);
+    assert.equal(ballFindOneCalls, 0);
+    assert.equal(persistedBalls.length, 1);
+
+    // 4. Ball 2 fires on fixed cadence (slot t=15000): pre-write=200 -> Ball 2 stamped at t=15200.
+    // Exact 2500ms interval between Ball 1 (12700) and Ball 2 (15200) despite 500ms total DB work!
+    await advanceNextTimer();
+    assert.equal(persistedBalls.length, 2);
+    assert.equal(persistedBalls[1].seq, 2);
+    assert.equal(
+      persistedBalls[1].timestamp.getTime() - persistedBalls[0].timestamp.getTime(),
+      2500
+    );
+    assert.equal(matchFindCalls, 1);
+    assert.equal(ballFindOneCalls, 1);
+    assert.equal(ballFindCalls, 0);
+
+    // 5. Simulate an overrunning tick (3500ms > 2500ms interval):
+    // must NOT overlap, must NOT duplicate seq, and next timer delay must be 0ms (safe immediate catch-up).
+    preWriteLatencyMs = 1500;
+    postWriteLatencyMs = 2000;
+    // Skip intermediate lease renewal wake at +1250ms first
+    await advanceNextTimer();
+    assert.equal(persistedBalls.length, 2);
+    await advanceNextTimer();
+    assert.equal(persistedBalls.length, 3);
+    assert.equal(persistedBalls[2].seq, 3);
+    const nextTimerEntry = Array.from(timers.values())[0];
+    assert.equal(nextTimerEntry.delay, 0, 'Overrunning tick should schedule next tick immediately with no overlap');
+    assert.equal(timers.size, 1, 'Only one timer may exist at a time');
+
+    // 6. Once DB recovers, the immediate wake checks persisted lastBall.timestamp (only 2200ms elapsed)
+    // and waits the remaining 300ms so balls never burst; the following tick records Ball 4 cleanly.
+    preWriteLatencyMs = 200;
+    postWriteLatencyMs = 300;
+    await advanceNextTimer();
+    assert.equal(persistedBalls.length, 3);
+    assert.equal(Array.from(timers.values())[0].delay, 300);
+    await advanceNextTimer();
+    assert.equal(persistedBalls.length, 4);
+    assert.deepEqual(persistedBalls.map((b) => b.seq), [1, 2, 3, 4]);
+
+    await stopAllSimulators();
+  } finally {
+    setLeaderCoordinator(null);
+    await stopAllSimulators().catch(() => {});
+    Match.findOne = origMatchFindOne;
+    Match.findOneAndUpdate = origMatchFindOneAndUpdate;
+    Ball.findOne = origBallFindOne;
+    Ball.find = origBallFind;
+    Ball.create = origBallCreate;
+  }
+});
+
+test('simultaneous Redis lease and MongoDB read rejections produce zero unhandled rejections and recover cleanly', async () => {
+  const origMatchFindOne = Match.findOne;
+  const origMatchFindOneAndUpdate = Match.findOneAndUpdate;
+  const origBallFindOne = Ball.findOne;
+  const origBallCreate = Ball.create;
+
+  const matchId = 'dual-outage-test';
+  const matchObjId = new mongoose.Types.ObjectId();
+
+  let fakeNow = 20_000;
+  let nextTimerId = 1;
+  const timers = new Map();
+  const fakeSetTimeout = (fn, delay) => {
+    const id = nextTimerId++;
+    timers.set(id, { fn, delay, runAt: fakeNow + delay });
+    return id;
+  };
+  const fakeClearTimeout = (id) => {
+    timers.delete(id);
+  };
+  const advanceNextTimer = async () => {
+    let earliest = null;
+    for (const [id, entry] of timers.entries()) {
+      if (!earliest || entry.runAt < earliest.entry.runAt) {
+        earliest = { id, entry };
+      }
+    }
+    assert.ok(earliest, 'Expected a scheduled simulator timer');
+    timers.delete(earliest.id);
+    fakeNow = earliest.entry.runAt;
+    earliest.entry.fn();
+    await new Promise((r) => setTimeout(r, 30));
+  };
+
+  let dbMatch = {
+    _id: matchObjId,
+    matchId,
+    title: 'Dual Outage Test',
+    teams: {
+      home: { name: 'India', shortName: 'IND' },
+      away: { name: 'Australia', shortName: 'AUS' },
+    },
+    status: 'live',
+    format: 'T20',
+    totalOvers: 5,
+    currentInnings: 1,
+    cycleStartSeq: 0,
+    scoreboard: {
+      battingTeam: 'IND',
+      bowlingTeam: 'AUS',
+      runs: 0,
+      wickets: 0,
+      overs: 0,
+      balls: 0,
+      target: null,
+      lastSeq: 0,
+      result: '',
+    },
+  };
+  const persistedBalls = [];
+
+  let failBoth = false;
+  let leaseAttemptsDuringOutage = 0;
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+
+  Match.findOne = () => ({
+    select() {
+      return {
+        async lean() {
+          if (failBoth) {
+            await new Promise((r) => setTimeout(r, 5));
+            throw new Error('MongoDB Match.findOne outage');
+          }
+          return { ...dbMatch, scoreboard: { ...dbMatch.scoreboard } };
+        },
+      };
+    },
+  });
+  Ball.findOne = () => ({
+    sort() {
+      return {
+        select() {
+          return {
+            async lean() {
+              if (failBoth) {
+                await new Promise((r) => setTimeout(r, 10));
+                throw new Error('MongoDB Ball.findOne outage');
+              }
+              return persistedBalls.length > 0
+                ? { ...persistedBalls[persistedBalls.length - 1] }
+                : null;
+            },
+          };
+        },
+      };
+    },
+  });
+  Ball.create = async (delivery) => {
+    const doc = {
+      ...delivery,
+      _id: new mongoose.Types.ObjectId(),
+      timestamp: new Date(fakeNow),
+    };
+    persistedBalls.push(doc);
+    return { ...doc, toObject: () => ({ ...doc }) };
+  };
+  Match.findOneAndUpdate = async (_filter, update) => {
+    const patch = update.$set || {};
+    dbMatch = {
+      ...dbMatch,
+      status: patch.status ?? dbMatch.status,
+      currentInnings: patch.currentInnings ?? dbMatch.currentInnings,
+      scoreboard: patch.scoreboard ?? dbMatch.scoreboard,
+    };
+    return {
+      ...dbMatch,
+      scoreboard: { ...dbMatch.scoreboard },
+      toObject: () => ({ ...dbMatch, scoreboard: { ...dbMatch.scoreboard } }),
+    };
+  };
+
+  setLeaderCoordinator({
+    acquireOrRenew: async () => {
+      if (failBoth) {
+        leaseAttemptsDuringOutage += 1;
+        throw new Error('Redis lease outage');
+      }
+      return true;
+    },
+    release: async () => {},
+  });
+
+  try {
+    await startSimulator(matchId, {
+      intervalMs: 2500,
+      overBreakMs: 0,
+      leaseRenewMs: 1250,
+      nowFn: () => fakeNow,
+      setTimeoutFn: fakeSetTimeout,
+      clearTimeoutFn: fakeClearTimeout,
+    });
+
+    // Wake 1 (+1250ms): acquire leadership and record Ball 1 cleanly.
+    await advanceNextTimer();
+    assert.equal(persistedBalls.length, 1);
+    assert.equal(persistedBalls[0].seq, 1);
+
+    // Wake 2 (+1250ms): intermediate lease renewal succeeds without DB reads.
+    await advanceNextTimer();
+    assert.equal(persistedBalls.length, 1);
+
+    // Wake 3 (+1250ms, delivery due): fail Redis + Match.findOne + Ball.findOne simultaneously!
+    failBoth = true;
+    await advanceNextTimer();
+    assert.equal(leaseAttemptsDuringOutage, 1);
+    assert.equal(unhandled.length, 0, 'Secondary rejections must not be unhandled');
+    assert.equal(persistedBalls.length, 1);
+    assert.equal(getSimulatorStatus(matchId).running, true);
+    assert.equal(timers.size, 1);
+
+    // Recover Redis & MongoDB: next tick re-acquires leadership cleanly and records Ball 2 (seq=2).
+    failBoth = false;
+    await advanceNextTimer();
+    assert.equal(persistedBalls.length, 2);
+    assert.deepEqual(persistedBalls.map((b) => b.seq), [1, 2]);
+    assert.equal(unhandled.length, 0);
+
+    await stopAllSimulators();
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    setLeaderCoordinator(null);
+    await stopAllSimulators().catch(() => {});
+    Match.findOne = origMatchFindOne;
+    Match.findOneAndUpdate = origMatchFindOneAndUpdate;
+    Ball.findOne = origBallFindOne;
+    Ball.create = origBallCreate;
+  }
+});
