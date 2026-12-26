@@ -90,3 +90,12 @@ test('CSS configures sticky quick-access nav, scroll-margin-top, mobile order, a
   assert.match(css, /@media \(min-width:\s*960px\)\s*\{[\s\S]*?\.detail-primary\s*\{\s*order:\s*1;\s*\}[\s\S]*?\.detail-secondary\s*\{\s*order:\s*2;\s*\}/);
   assert.match(css, /\.voice-icon-btn\s*\{[\s\S]*?min-width:\s*3[68]px;[\s\S]*?min-height:\s*3[68]px;/);
 });
+
+test('Scoreboard uses a two-column grid layout with right-aligned score and safe wrapping', () => {
+  const css = readClientFile('src/index.css');
+  assert.match(css, /\.scoreboard-main\s*\{[\s\S]*?display:\s*grid;[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto;[\s\S]*?align-items:\s*center;/);
+  assert.match(css, /\.scoreboard-teams\s*\{[\s\S]*?min-width:\s*0;/);
+  assert.match(css, /\.scoreboard-score\s*\{[\s\S]*?text-align:\s*right;[\s\S]*?justify-self:\s*end;/);
+  assert.match(css, /\.score-overs\s*\{[\s\S]*?white-space:\s*nowrap;/);
+  assert.match(css, /\.target-badge\s*\{[\s\S]*?white-space:\s*nowrap;/);
+});
